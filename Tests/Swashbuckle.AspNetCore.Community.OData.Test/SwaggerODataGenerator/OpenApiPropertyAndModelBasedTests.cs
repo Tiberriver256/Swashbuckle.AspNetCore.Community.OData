@@ -387,7 +387,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.SwaggerODataGenerator
             var list = new List<Endpoint>();
             foreach (var name in activeSets)
             {
-                var set = model.EntityContainer.FindEntitySet(name)!;
+                var set = model.EntityContainer.FindEntitySet(name);
                 var raw = $"/odata/{name}";
                 list.Add(new RouteEndpoint(
                     _ => Task.CompletedTask,

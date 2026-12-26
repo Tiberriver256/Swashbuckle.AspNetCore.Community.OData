@@ -182,7 +182,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
 
         private static TestEndpointDataSource CreateEndpointDataSource(string prefix, string entitySetName, IEdmModel model)
         {
-            var entitySet = model.EntityContainer.FindEntitySet(entitySetName)!;
+            var entitySet = model.EntityContainer.FindEntitySet(entitySetName);
             var raw = $"/{prefix}/{entitySetName}";
             var endpoint = new RouteEndpoint(
                 _ => Task.CompletedTask,
