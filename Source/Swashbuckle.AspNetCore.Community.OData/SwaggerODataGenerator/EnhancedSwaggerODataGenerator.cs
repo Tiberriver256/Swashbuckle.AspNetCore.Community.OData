@@ -289,7 +289,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 .SelectMany(group => group.Items) ?? [];
             var schemaGenerator = this.serviceProvider.GetService<ISchemaGenerator>();
             var schemaRepository = new SchemaRepository(documentName);
-            return new DocumentFilterContext(apiDescriptions, schemaGenerator!, schemaRepository);
+            return new DocumentFilterContext(apiDescriptions, schemaGenerator, schemaRepository);
         }
 
         private bool TryCreateFallbackSwaggerGenerator(string documentName, out SwaggerGenerator generator)
