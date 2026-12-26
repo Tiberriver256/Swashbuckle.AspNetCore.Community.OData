@@ -51,10 +51,10 @@ A legacy registration API is still available as a compatibility shim, but it now
 Current baseline:
 
 - .NET: `net8.0`, `net9.0`, `net10.0` (library multi-targets; samples and tests run on `net10.0`)
-- `Microsoft.AspNetCore.OData`: `9.4.1`
+- `Microsoft.AspNetCore.OData`: `9.7.1`
 - `Microsoft.OpenApi.OData`: `3.2.1`
-- `Microsoft.OpenApi`: `3.5.5` (floor pin, fixes GHSA-v5pm-xwqc-g5wc)
-- `Swashbuckle.AspNetCore.Swagger` / `SwaggerGen` / `SwaggerUI`: `10.1.7`
+- `Microsoft.OpenApi`: `3.11.1` (pinned to avoid vulnerable `3.5.1` / GHSA-v5pm-xwqc-g5wc)
+- `Swashbuckle.AspNetCore.SwaggerGen`: `10.3.0` (`11.x` drops `net8.0`/`net9.0` support; samples align `Swashbuckle.AspNetCore.SwaggerUI` to `10.3.0`)
 
 Check [RELEASE_NOTES.md](./RELEASE_NOTES.md) for compatibility updates and breaking changes.
 
@@ -204,6 +204,9 @@ Key properties:
 - `SwaggerDocs`: named document map (`name -> (route, OpenApiInfo)`)
 - `EdmModels`: route -> `IEdmModel`
 - `QueryOptionsSettings`: query option documentation settings
+- `EnableDocumentCaching`: caches generated OpenAPI documents per document name to avoid rebuilding on every request
+- `GenerateAdditionalODataPaths`: controls whether synthetic OData property, `$value`, `$ref`, and `$count` paths are appended beyond discovered endpoints
+- `ConfigureOpenApiConvertSettings`: optional callback to customize `OpenApiConvertSettings` before EDM-to-OpenAPI conversion
 
 ### ODataQueryOptionsSettings
 
@@ -236,9 +239,9 @@ This package tracks major OpenAPI and Swashbuckle changes deliberately to mainta
 
 Guidance:
 
-- Keep OData packages aligned (`Microsoft.OData.Core` / `Microsoft.OData.Edm`) to avoid dependency constraint warnings.
+- Keep direct library references minimal (`Microsoft.AspNetCore.OData`, `Microsoft.OpenApi.OData`, `Microsoft.OpenApi`, `Swashbuckle.AspNetCore.SwaggerGen`) so `Microsoft.OData.Core`, `Microsoft.OData.Edm`, and `Swashbuckle.AspNetCore.Swagger` resolve transitively without redundant pins.
 - Prefer staged upgrades for major OpenAPI changes; validate generated document shape and runtime behavior.
-- Run build + tests + package generation on all supported CI platforms before release.
+- Run build, tests, and package generation on all supported CI platforms before release.
 
 ## Testing and validation
 
@@ -246,8 +249,8 @@ Recommended validation sequence:
 
 ```bash
 dotnet build Swashbuckle.AspNetCore.Community.OData.sln -c Release
-dotnet test --project Tests/Swashbuckle.AspNetCore.Community.OData.Test/Swashbuckle.AspNetCore.Community.OData.Test.csproj -c Release
-dotnet cake --target=Default
+dotnet test --project Tests/Swashbuckle.AspNetCore.Community.OData.Test/Swashbuckle.AspNetCore.Community.OData.Test.csproj -c Release --no-build -- --coverage --coverage-output-format cobertura
+dotnet pack Source/Swashbuckle.AspNetCore.Community.OData/Swashbuckle.AspNetCore.Community.OData.csproj -c Release --no-build --include-symbols -o ./Artefacts
 ```
 
 Validation harness resources:
@@ -273,7 +276,7 @@ Validation harness resources:
 
 ### Dependency warnings during restore
 
-- Align explicit OData package references (`Microsoft.OData.Core`, `Microsoft.OData.Edm`) with resolved transitive constraints.
+- Remove unnecessary direct pins for transitive packages (`Microsoft.OData.Core`, `Microsoft.OData.Edm`, `Swashbuckle.AspNetCore.Swagger`) and align sample/host Swashbuckle packages with `Swashbuckle.AspNetCore.SwaggerGen` `10.3.0`.
 
 ## Migration notes
 

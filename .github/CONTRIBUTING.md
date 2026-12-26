@@ -14,8 +14,8 @@ Thank you for contributing to `Swashbuckle.AspNetCore.Community.OData`.
 
 ```bash
 dotnet build Swashbuckle.AspNetCore.Community.OData.sln -c Release
-dotnet test --project Tests/Swashbuckle.AspNetCore.Community.OData.Test/Swashbuckle.AspNetCore.Community.OData.Test.csproj -c Release
-dotnet cake --target=Default
+dotnet test --project Tests/Swashbuckle.AspNetCore.Community.OData.Test/Swashbuckle.AspNetCore.Community.OData.Test.csproj -c Release --no-build
+dotnet pack Source/Swashbuckle.AspNetCore.Community.OData/Swashbuckle.AspNetCore.Community.OData.csproj -c Release --no-build --include-symbols
 ```
 
 ### Code quality expectations

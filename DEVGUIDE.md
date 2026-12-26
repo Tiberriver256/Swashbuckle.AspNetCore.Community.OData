@@ -16,9 +16,9 @@ Run before opening or merging PRs:
 
 ```bash
 dotnet build Swashbuckle.AspNetCore.Community.OData.sln -c Release
-dotnet test --project Tests/Swashbuckle.AspNetCore.Community.OData.Test/Swashbuckle.AspNetCore.Community.OData.Test.csproj -c Release -- --coverage --coverage-output-format cobertura
-dotnet build Examples/ValidationHarness/ValidationHarness.csproj -c Release
-dotnet cake --target=Default
+dotnet test --project Tests/Swashbuckle.AspNetCore.Community.OData.Test/Swashbuckle.AspNetCore.Community.OData.Test.csproj -c Release --no-build -- --coverage --coverage-output-format cobertura
+dotnet build Examples/ValidationHarness/ValidationHarness.csproj -c Release --no-restore
+dotnet pack Source/Swashbuckle.AspNetCore.Community.OData/Swashbuckle.AspNetCore.Community.OData.csproj -c Release --no-build --include-symbols -o ./Artefacts
 ```
 
 Check the coverage gate locally (needs `pwsh`):
@@ -49,9 +49,11 @@ Any behavior-affecting change should update relevant documentation:
 
 ## Dependency policy
 
-- Keep OData dependencies aligned (`Microsoft.OData.Core` and `Microsoft.OData.Edm`).
-- Review release notes before adopting major version upgrades.
-- Prefer staged upgrades when OpenAPI object model changes are involved.
+- Keep direct library dependencies minimal: `Microsoft.AspNetCore.OData`, `Microsoft.OpenApi.OData`, `Microsoft.OpenApi`, and `Swashbuckle.AspNetCore.SwaggerGen`.
+- Let `Microsoft.OData.Core`, `Microsoft.OData.Edm`, and `Swashbuckle.AspNetCore.Swagger` flow transitively instead of maintaining redundant explicit pins.
+- Keep `Microsoft.OpenApi` pinned above vulnerable `3.5.1` (`GHSA-v5pm-xwqc-g5wc`) and keep `Swashbuckle.AspNetCore.SwaggerGen` on `10.x` while `net8.0` and `net9.0` are supported (`11.x` drops them).
+- Keep `MinVer` scoped to `Source/Directory.Build.props` and rely on built-in .NET 8+ SDK Source Link instead of `Microsoft.SourceLink.GitHub`.
+- Review release notes before adopting major version upgrades and prefer staged upgrades when OpenAPI object model changes are involved.
 
 Recommended checks:
 

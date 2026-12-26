@@ -35,14 +35,11 @@ jobs:
           fetch-depth: 0
       - name: "Install .NET Core SDK"
         uses: actions/setup-dotnet@v6.1.0
-      - name: "Dotnet Tool Restore"
-        run: dotnet tool restore
+      - name: "Build"
+        run: dotnet build Swashbuckle.AspNetCore.Community.OData.sln --configuration Release
         shell: pwsh
-      - name: "Dotnet Cake Build"
-        run: dotnet cake --target=Build
-        shell: pwsh
-      - name: "Dotnet Cake Test"
-        run: dotnet cake --target=Test
+      - name: "Test"
+        run: dotnet test --project Tests/Swashbuckle.AspNetCore.Community.OData.Test/Swashbuckle.AspNetCore.Community.OData.Test.csproj --configuration Release --no-build -- --coverage --coverage-output-format cobertura
         shell: pwsh
       - name: "Check coverage gate (30%)"
         run: ./scripts/Check-Coverage.ps1 -Threshold 0.30
@@ -50,8 +47,8 @@ jobs:
       - name: "Build ValidationHarness"
         run: dotnet build ./Examples/ValidationHarness/ValidationHarness.csproj --configuration Release --no-restore
         shell: pwsh
-      - name: "Dotnet Cake Pack"
-        run: dotnet cake --target=Pack
+      - name: "Pack"
+        run: dotnet pack ./Source/Swashbuckle.AspNetCore.Community.OData/Swashbuckle.AspNetCore.Community.OData.csproj --configuration Release --no-build --include-symbols -p:ContinuousIntegrationBuild=true --output ./Artefacts
         shell: pwsh
       - name: "Publish Artefacts"
         uses: actions/upload-artifact@v7.0.2

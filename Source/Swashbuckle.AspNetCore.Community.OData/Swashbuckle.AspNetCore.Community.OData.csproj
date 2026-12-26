@@ -8,17 +8,11 @@
     <PackageTags>OData;Swashbuckle;Swagger;OpenAPI</PackageTags>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.OData.Core" Version="8.5.2" />
-    <PackageReference Include="Microsoft.OData.Edm" Version="8.5.2" />
-    <PackageReference Include="Microsoft.OpenApi.OData" Version="3.2.1" />
-    <PackageReference Include="Microsoft.OpenApi" Version="3.11.1" />
-    <PackageReference Include="Swashbuckle.AspNetCore.Swagger" Version="10.3.0" />
-    <PackageReference Include="Swashbuckle.AspNetCore.SwaggerGen" Version="10.3.0" />
     <PackageReference Include="Microsoft.AspNetCore.OData" Version="9.7.1" />
-    <PackageReference Update="Microsoft.SourceLink.GitHub" Version="11.0.101" />
+    <PackageReference Include="Microsoft.OpenApi.OData" Version="3.2.1" />
+    <!-- Pinned to avoid vulnerable 3.5.1 (GHSA-v5pm-xwqc-g5wc) -->
+    <PackageReference Include="Microsoft.OpenApi" Version="3.11.1" />
+    <!-- 11.x drops net8.0/net9.0 support -->
+    <PackageReference Include="Swashbuckle.AspNetCore.SwaggerGen" Version="10.3.0" />
   </ItemGroup>
-  <Target Name="Husky" BeforeTargets="Restore;CollectPackageReferences" Condition="'$(GITHUB_WORKFLOW)' == ''">
-    <Exec Command="dotnet tool restore" StandardOutputImportance="Low" StandardErrorImportance="High" />
-    <Exec Command="dotnet husky install" StandardOutputImportance="Low" StandardErrorImportance="High" WorkingDirectory="..\.." />
-  </Target>
 </Project>

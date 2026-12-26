@@ -28,9 +28,6 @@ services.AddEnhancedSwaggerGenODataWithQueryOptions(
         FilterExample = "Name eq 'John' and Age gt 18"
     }
 );
-
-// Add Swashbuckle services
-services.AddSwaggerGen();
 ```
 
 Minimal-hosting equivalent:
@@ -43,8 +40,6 @@ builder.Services.AddEnhancedSwaggerGenODataWithQueryOptions(
     {
         opt.SwaggerDoc("v1", "odata", new OpenApiInfo { Title = "My OData API", Version = "v1" });
     });
-
-builder.Services.AddSwaggerGen();
 ```
 
 ## ✨ Key Features

@@ -11,17 +11,23 @@ The format is inspired by Keep a Changelog and uses semantic versioning.
 - Added coverage collection (`Microsoft.Testing.Extensions.CodeCoverage`) with a built-in 30 percent gate in CI, target 60 as tests grow.
 - Added `Examples/ValidationHarness` to the solution and CI build validation.
 - Library now multi-targets `net8.0;net9.0;net10.0`.
+- Added generator configuration options (`EnableDocumentCaching`, `GenerateAdditionalODataPaths`, `ConfigureOpenApiConvertSettings`) on `SwaggerODataGeneratorOptions`.
 
 ### Changed
 
-- Cleared Dependabot backlog: GitHub Actions (`setup-dotnet` 5.2.0, `upload-artifact` 7.0.1, `download-artifact` 8.0.1, `codeql-action` 4.35.4, `release-drafter` 7.3.0) and NuGet (`Swashbuckle.AspNetCore` 10.1.7, `Microsoft.OpenApi.OData` 3.2.1, `MinVer` 7.0.0, `MSTest.Analyzers` 4.2.2, `Microsoft.SourceLink.GitHub` 10.0.300).
+- Minimized direct library dependencies to four packages: `Microsoft.AspNetCore.OData` (`9.7.1`), `Microsoft.OpenApi.OData` (`3.2.1`), `Microsoft.OpenApi` (`3.11.1`), and `Swashbuckle.AspNetCore.SwaggerGen` (`10.3.0`). Removed redundant direct pins (`Microsoft.OData.Core`, `Microsoft.OData.Edm`, `Swashbuckle.AspNetCore.Swagger`) and `Microsoft.SourceLink.GitHub` (now handled by built-in .NET 8+ SDK Source Link).
+- Scoped `MinVer` (`8.0.0`) to `Source/Directory.Build.props` so tests and examples do not pull versioning tooling.
+- Pruned unused and redundant packages from tests (`Moq`, `Microsoft.OData.ModelBuilder`, `MSTest.Analyzers`, and dead analyzer/coverage `Update` entries) and aligned `Examples/SimpleOdataApi` and `Examples/ValidationHarness` on `Swashbuckle.AspNetCore.SwaggerUI` (`10.3.0`).
+- Replaced Cake, Husky, and CSharpier local tool dependencies (`build.cake`, `dotnet-tools.json`, `.husky/`) with direct `dotnet build`, `dotnet test`, and `dotnet pack` commands in local builds and CI (`.github/workflows/build.yml`).
+- Removed unused root `release-drafter.yml` and stale solution entries (`appveyor.yml`, `azure-pipelines.yml`, duplicate `.github` folder).
 - Removed `TreatWarningsAsErrors=False` overrides so the root `TreatWarningsAsErrors=true` quality gate applies to Source, Tests, and samples.
 - Fixed machine-specific absolute paths in `Examples/SimpleOdataApi` project file.
 - Documented public strong-name key (`Key.snk`) rationale for OSS signing.
 
 ### Fixed
 
-- Pinned `Microsoft.OpenApi` to `3.5.5` because `3.5.1` has high severity flaw GHSA-v5pm-xwqc-g5wc.
+- Pinned `Microsoft.OpenApi` to `3.11.1` to avoid vulnerable `3.5.1` (`GHSA-v5pm-xwqc-g5wc`).
+- Eliminated `net8.0`/`net9.0` build warnings from `Microsoft.SourceLink.GitHub` (`System.IO.Hashing`) and local restore failures caused by the Husky pre-restore target on `.NET 10`-only hosts.
 
 ## [2.0.1] - 2026-02-08
 
