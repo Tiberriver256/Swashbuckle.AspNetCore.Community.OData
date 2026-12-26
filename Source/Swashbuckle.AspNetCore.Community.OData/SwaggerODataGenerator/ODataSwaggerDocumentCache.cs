@@ -7,7 +7,6 @@
 
 using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Primitives;
@@ -108,12 +107,22 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             SwaggerODataGeneratorOptions options,
             ODataQueryOptionsSettings querySettings,
             OpenApiInfo info,
-            IList<IDocumentFilter>? documentFilters,
-            IList<IDocumentAsyncFilter>? documentAsyncFilters)
+            SwaggerGeneratorOptions? swaggerGenOptions,
+            bool includeAsyncFilters,
+            int? globalMaxTop = null)
         {
             var hash = new HashCode();
             hash.Add(options.GenerateAdditionalODataPaths);
+            hash.Add(options.MergeNonODataEndpoints);
+            hash.Add(options.UseComponentQueryParameters);
             hash.Add(options.ConfigureOpenApiConvertSettings);
+            hash.Add(globalMaxTop);
+            hash.Add(options.XmlDocumentationPaths.Count);
+            foreach (var xmlPath in options.XmlDocumentationPaths)
+            {
+                hash.Add(xmlPath, StringComparer.Ordinal);
+            }
+
             hash.Add(querySettings.EnableFilter);
             hash.Add(querySettings.EnableSelect);
             hash.Add(querySettings.EnableExpand);
@@ -126,6 +135,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             hash.Add(querySettings.EnableSearch);
             hash.Add(querySettings.EnableFormat);
             hash.Add(querySettings.EnablePagination);
+            hash.Add(querySettings.DeriveExamplesFromEdm);
             hash.Add(querySettings.FilterExample, StringComparer.Ordinal);
             hash.Add(querySettings.SelectExample, StringComparer.Ordinal);
             hash.Add(querySettings.ExpandExample, StringComparer.Ordinal);
@@ -134,21 +144,30 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             hash.Add(info?.Version, StringComparer.Ordinal);
             hash.Add(info?.Description, StringComparer.Ordinal);
             hash.Add(info?.Summary, StringComparer.Ordinal);
-            if (documentFilters != null)
+
+            if (swaggerGenOptions != null)
             {
-                hash.Add(documentFilters.Count);
-                foreach (var filter in documentFilters)
+                hash.Add(swaggerGenOptions.SecuritySchemes.Count);
+                foreach (var schemeKey in swaggerGenOptions.SecuritySchemes.Keys)
+                {
+                    hash.Add(schemeKey, StringComparer.Ordinal);
+                }
+
+                hash.Add(swaggerGenOptions.SecurityRequirements.Count);
+
+                hash.Add(swaggerGenOptions.DocumentFilters.Count);
+                foreach (var filter in swaggerGenOptions.DocumentFilters)
                 {
                     hash.Add(filter.GetType());
                 }
-            }
 
-            if (documentAsyncFilters != null)
-            {
-                hash.Add(documentAsyncFilters.Count);
-                foreach (var filter in documentAsyncFilters)
+                if (includeAsyncFilters)
                 {
-                    hash.Add(filter.GetType());
+                    hash.Add(swaggerGenOptions.DocumentAsyncFilters.Count);
+                    foreach (var filter in swaggerGenOptions.DocumentAsyncFilters)
+                    {
+                        hash.Add(filter.GetType());
+                    }
                 }
             }
 

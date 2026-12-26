@@ -45,6 +45,9 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
             };
             source.SwaggerGeneratorODataOptions.EnableDocumentCaching = false;
             source.SwaggerGeneratorODataOptions.GenerateAdditionalODataPaths = true;
+            source.SwaggerGeneratorODataOptions.MergeNonODataEndpoints = true;
+            source.SwaggerGeneratorODataOptions.UseComponentQueryParameters = true;
+            source.IncludeXmlComments("docs/api.xml");
 
             var configurator = new ConfigureSwaggerODataGeneratorOptions(
                 Options.Create(source),
@@ -57,6 +60,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
 
             first.QueryOptionsSettings.MaxTop = 999;
             first.SwaggerDocs["v1"].ApiInfo.Title = "Mutated";
+            first.XmlDocumentationPaths.Add("docs/mutated.xml");
 
             Assert.AreEqual(42, second.QueryOptionsSettings.MaxTop);
             Assert.AreEqual(42, source.SwaggerGeneratorODataOptions.QueryOptionsSettings.MaxTop);
@@ -64,6 +68,10 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
             Assert.AreEqual("Original", source.SwaggerGeneratorODataOptions.SwaggerDocs["v1"].ApiInfo.Title);
             Assert.IsFalse(second.EnableDocumentCaching);
             Assert.IsTrue(second.GenerateAdditionalODataPaths);
+            Assert.IsTrue(second.MergeNonODataEndpoints);
+            Assert.IsTrue(second.UseComponentQueryParameters);
+            Assert.HasCount(1, second.XmlDocumentationPaths);
+            Assert.AreEqual("docs/api.xml", second.XmlDocumentationPaths[0]);
         }
 
         [TestMethod]
@@ -171,6 +179,133 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
 
             using var provider = legacyServices.BuildServiceProvider();
             Assert.IsInstanceOfType<EnhancedSwaggerODataGenerator>(provider.GetRequiredService<ISwaggerProvider>());
+        }
+
+        [TestMethod]
+        public void ZeroConfig_AutoDiscoversSingleAndMultipleODataRoutes()
+        {
+            var singleModel = CreateModel("Products");
+            var singleServices = new ServiceCollection();
+            singleServices.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("CatalogApp"));
+            singleServices.AddSingleton<EndpointDataSource>(CreateEndpointDataSource("odata", "Products", singleModel));
+            singleServices.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", singleModel));
+            singleServices.AddSwaggerGenForOData();
+
+            using (var singleProvider = singleServices.BuildServiceProvider())
+            {
+                var doc = singleProvider.GetRequiredService<ISwaggerProvider>().GetSwagger("v1");
+                Assert.AreEqual("CatalogApp", doc.Info.Title);
+                Assert.AreEqual("v1", doc.Info.Version);
+                Assert.Contains("/Products", doc.Paths.Keys);
+            }
+
+            var noEnvServices = new ServiceCollection();
+            noEnvServices.AddSingleton<EndpointDataSource>(CreateEndpointDataSource("odata", "Products", singleModel));
+            noEnvServices.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", singleModel));
+            noEnvServices.AddSwaggerGenForOData();
+
+            using (var noEnvProvider = noEnvServices.BuildServiceProvider())
+            {
+                var doc = noEnvProvider.GetRequiredService<ISwaggerProvider>().GetSwagger("v1");
+                Assert.AreEqual("OData API", doc.Info.Title);
+                Assert.Contains("/Products", doc.Paths.Keys);
+            }
+
+            var v2Model = CreateModel("Orders");
+            var rootModel = CreateModel("HealthItems");
+            var multiServices = new ServiceCollection();
+            multiServices.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("MultiApp"));
+            multiServices.AddSingleton<EndpointDataSource>(new TestEndpointDataSource([
+                CreateEntitySetEndpoint("odata", "Products", singleModel),
+                CreateEntitySetEndpoint("v2", "Orders", v2Model),
+                CreateEntitySetEndpoint(string.Empty, "HealthItems", rootModel)
+            ]));
+            multiServices.Configure<ODataOptions>(opt =>
+            {
+                opt.AddRouteComponents("odata", singleModel);
+                opt.AddRouteComponents("v2", v2Model);
+                opt.AddRouteComponents(string.Empty, rootModel);
+            });
+            multiServices.AddSwaggerGenForOData();
+
+            using var multiProvider = multiServices.BuildServiceProvider();
+            var swaggerProvider = multiProvider.GetRequiredService<ISwaggerProvider>();
+            var odataDoc = swaggerProvider.GetSwagger("odata");
+            var v2Doc = swaggerProvider.GetSwagger("v2");
+            var rootDoc = swaggerProvider.GetSwagger("v1");
+
+            Assert.Contains("/Products", odataDoc.Paths.Keys);
+            Assert.Contains("/Orders", v2Doc.Paths.Keys);
+            Assert.Contains("/HealthItems", rootDoc.Paths.Keys);
+            Assert.AreEqual("MultiApp", rootDoc.Info.Title);
+            Assert.AreEqual("MultiApp (v2)", v2Doc.Info.Title);
+        }
+
+        [TestMethod]
+        public void AddSwaggerGenForOData_WiresAllUnifiedFluentOptions()
+        {
+            var model = CreateModel("Products");
+            var entitySet = model.EntityContainer.FindEntitySet("Products");
+            var keyTemplate = new KeySegmentTemplate(new Dictionary<string, string> { ["Id"] = "{key}" }, entitySet.EntityType, entitySet);
+            var keyEndpoint = new RouteEndpoint(
+                _ => Task.CompletedTask,
+                RoutePatternFactory.Parse("/odata/Products({key})"),
+                0,
+                new EndpointMetadataCollection(
+                    new HttpMethodMetadata(["GET"]),
+                    new TestRoutingMetadata("odata", model, new ODataPathTemplate(new EntitySetSegmentTemplate(entitySet), keyTemplate))),
+                "/odata/Products({key})");
+
+            var services = new ServiceCollection();
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("FluentApp"));
+            services.AddSingleton<EndpointDataSource>(new TestEndpointDataSource([
+                CreateEntitySetEndpoint("odata", "Products", model),
+                keyEndpoint
+            ]));
+            services.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", model));
+
+            var convertCallbackCalled = false;
+            services.AddSwaggerGenForOData(opt =>
+            {
+                opt.AddDocument("v1", "odata", new OpenApiInfo { Title = "Fluent", Version = "v1" })
+                    .IncludeXmlComments("missing-optional.xml");
+                opt.EnableDocumentCaching = false;
+                opt.GenerateAdditionalODataPaths = true;
+                opt.MergeNonODataEndpoints = true;
+                opt.UseComponentQueryParameters = true;
+                opt.ConfigureOpenApiConvertSettings = _ => convertCallbackCalled = true;
+            });
+
+            using var provider = services.BuildServiceProvider();
+            var resolved = provider.GetRequiredService<SwaggerODataGeneratorOptions>();
+
+            Assert.IsFalse(resolved.EnableDocumentCaching);
+            Assert.IsTrue(resolved.GenerateAdditionalODataPaths);
+            Assert.IsTrue(resolved.MergeNonODataEndpoints);
+            Assert.IsTrue(resolved.UseComponentQueryParameters);
+            Assert.HasCount(1, resolved.XmlDocumentationPaths);
+            Assert.AreEqual("missing-optional.xml", resolved.XmlDocumentationPaths[0]);
+
+            var doc = provider.GetRequiredService<ISwaggerProvider>().GetSwagger("v1");
+            Assert.IsTrue(convertCallbackCalled);
+            Assert.Contains("/Products({key})/Name", doc.Paths.Keys);
+
+            Assert.Throws<ArgumentException>(() => new ODataSwaggerGenOptions().IncludeXmlComments(" "));
+            Assert.Throws<ArgumentException>(() => new SwaggerGenODataOptions().IncludeXmlComments(string.Empty));
+        }
+
+        private static RouteEndpoint CreateEntitySetEndpoint(string prefix, string entitySetName, IEdmModel model)
+        {
+            var entitySet = model.EntityContainer.FindEntitySet(entitySetName);
+            var raw = string.IsNullOrEmpty(prefix) ? $"/{entitySetName}" : $"/{prefix}/{entitySetName}";
+            return new RouteEndpoint(
+                _ => Task.CompletedTask,
+                RoutePatternFactory.Parse(raw),
+                0,
+                new EndpointMetadataCollection(
+                    new HttpMethodMetadata(["GET"]),
+                    new TestRoutingMetadata(prefix, model, new ODataPathTemplate(new EntitySetSegmentTemplate(entitySet)))),
+                raw);
         }
 
         private static IEdmModel CreateModel(string entitySetName)

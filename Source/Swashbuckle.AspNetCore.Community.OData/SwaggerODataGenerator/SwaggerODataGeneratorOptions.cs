@@ -38,6 +38,11 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
         public ODataQueryOptionsSettings QueryOptionsSettings { get; set; }
 
         /// <summary>
+        /// Gets the XML documentation file paths used to populate operation summaries and descriptions.
+        /// </summary>
+        public IList<string> XmlDocumentationPaths { get; } = [];
+
+        /// <summary>
         /// Gets or sets a value indicating whether generated OpenAPI documents are cached
         /// until the endpoint data source, EDM model, or generator options change. Default: true.
         /// </summary>
@@ -49,6 +54,18 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
         /// Microsoft.OpenApi.OData. Default: false.
         /// </summary>
         public bool GenerateAdditionalODataPaths { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether non-OData ASP.NET Core endpoints should be merged
+        /// into generated OData OpenAPI documents. Default: false.
+        /// </summary>
+        public bool MergeNonODataEndpoints { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether shared OData query parameters should be emitted
+        /// under <c>components.parameters</c> and referenced via <c>$ref</c>. Default: false.
+        /// </summary>
+        public bool UseComponentQueryParameters { get; set; }
 
         /// <summary>
         /// Gets or sets an optional callback to customize <see cref="OpenApiConvertSettings"/>

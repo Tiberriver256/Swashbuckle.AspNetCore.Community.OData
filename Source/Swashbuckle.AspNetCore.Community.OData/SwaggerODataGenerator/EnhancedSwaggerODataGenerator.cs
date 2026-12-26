@@ -14,16 +14,16 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
-using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.OData;
 using Microsoft.AspNetCore.OData.Routing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.OData.Edm;
 using Microsoft.OpenApi;
 using Microsoft.OpenApi.OData;
-using Microsoft.OpenApi.OData.Edm;
 using Swashbuckle.AspNetCore.Community.OData.DependencyInjection;
 using Swashbuckle.AspNetCore.Community.OData.ODataRouting;
 using Swashbuckle.AspNetCore.Community.OData.OpenApi;
@@ -38,10 +38,23 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
     /// </summary>
     public class EnhancedSwaggerODataGenerator : ISwaggerProvider, IAsyncSwaggerProvider
     {
+        private static readonly Action<ILogger, string, string, string, Exception?> LogNoMatchingEndpointsWithDiscoveredPrefixes =
+            LoggerMessage.Define<string, string, string>(
+                LogLevel.Warning,
+                new EventId(1001, nameof(LogNoMatchingEndpointsWithDiscoveredPrefixes)),
+                "No OData endpoints were found for Swagger document '{DocumentName}' with route prefix '{RoutePrefix}'. Discovered OData route prefixes in EndpointDataSource: {DiscoveredPrefixes}. Ensure the SwaggerDoc route prefix matches AddRouteComponents(...).");
+
+        private static readonly Action<ILogger, string, string, Exception?> LogNoODataEndpointsFound =
+            LoggerMessage.Define<string, string>(
+                LogLevel.Warning,
+                new EventId(1002, nameof(LogNoODataEndpointsFound)),
+                "No OData endpoints were found for Swagger document '{DocumentName}' with route prefix '{RoutePrefix}'. Ensure app.MapControllers() is called and OData routes are registered via AddRouteComponents(...).");
+
         private readonly SwaggerODataGeneratorOptions generatorOptions;
         private readonly ODataQueryOptionsSettings queryOptionsSettings;
         private readonly IServiceProvider serviceProvider;
         private readonly ODataSwaggerDocumentCache documentCache;
+        private readonly ILogger<EnhancedSwaggerODataGenerator>? logger;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="EnhancedSwaggerODataGenerator"/> class.
@@ -56,6 +69,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             this.queryOptionsSettings = this.generatorOptions.QueryOptionsSettings ?? new ODataQueryOptionsSettings();
             this.serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
             this.documentCache = this.serviceProvider.GetService<ODataSwaggerDocumentCache>() ?? new ODataSwaggerDocumentCache();
+            this.logger = this.serviceProvider.GetService<ILogger<EnhancedSwaggerODataGenerator>>();
         }
 
         /// <inheritdoc/>
@@ -80,10 +94,11 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             var endpointDataSource = this.serviceProvider.GetService<EndpointDataSource>();
             var swaggerGenOptions = this.TryResolveSwaggerGeneratorOptions();
             var normalizedRoute = ODataEndpointPathProvider.NormalizePrefix(odataRoute);
+            var globalMaxTop = this.ResolveGlobalMaxTop();
 
             if (!this.generatorOptions.EnableDocumentCaching)
             {
-                return this.BuildOpenApiDocument(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, host, basePath);
+                return this.BuildOpenApiDocument(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, globalMaxTop, host, basePath);
             }
 
             var cacheKey = ODataSwaggerDocumentCache.CreateKey(documentName, host, basePath, normalizedRoute);
@@ -91,15 +106,16 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 this.generatorOptions,
                 this.queryOptionsSettings,
                 apiInfo,
-                swaggerGenOptions?.DocumentFilters,
-                documentAsyncFilters: null);
+                swaggerGenOptions,
+                includeAsyncFilters: false,
+                globalMaxTop);
 
             return this.documentCache.GetOrCreate(
                 cacheKey,
                 edmModel,
                 endpointDataSource,
                 fingerprint,
-                () => this.BuildOpenApiDocument(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, host, basePath));
+                () => this.BuildOpenApiDocument(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, globalMaxTop, host, basePath));
         }
 
         /// <inheritdoc/>
@@ -116,7 +132,9 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             }
 
             var swaggerGenOptions = this.TryResolveSwaggerGeneratorOptions();
-            if (swaggerGenOptions == null || swaggerGenOptions.DocumentAsyncFilters.Count == 0)
+            var requiresAsyncPipeline = (swaggerGenOptions != null && swaggerGenOptions.DocumentAsyncFilters.Count > 0)
+                || this.generatorOptions.MergeNonODataEndpoints;
+            if (!requiresAsyncPipeline)
             {
                 return this.GetSwagger(documentName, host, basePath);
             }
@@ -129,10 +147,11 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
 
             var endpointDataSource = this.serviceProvider.GetService<EndpointDataSource>();
             var normalizedRoute = ODataEndpointPathProvider.NormalizePrefix(odataRoute);
+            var globalMaxTop = this.ResolveGlobalMaxTop();
 
             if (!this.generatorOptions.EnableDocumentCaching)
             {
-                return await this.BuildOpenApiDocumentAsync(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, host, basePath).ConfigureAwait(false);
+                return await this.BuildOpenApiDocumentAsync(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, globalMaxTop, host, basePath).ConfigureAwait(false);
             }
 
             var cacheKey = ODataSwaggerDocumentCache.CreateKey(documentName, host, basePath, normalizedRoute);
@@ -140,15 +159,16 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 this.generatorOptions,
                 this.queryOptionsSettings,
                 apiInfo,
-                swaggerGenOptions.DocumentFilters,
-                swaggerGenOptions.DocumentAsyncFilters);
+                swaggerGenOptions,
+                includeAsyncFilters: true,
+                globalMaxTop);
 
             return await this.documentCache.GetOrCreateAsync(
                 cacheKey,
                 edmModel,
                 endpointDataSource,
                 fingerprint,
-                () => this.BuildOpenApiDocumentAsync(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, host, basePath)).ConfigureAwait(false);
+                () => this.BuildOpenApiDocumentAsync(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, globalMaxTop, host, basePath)).ConfigureAwait(false);
         }
 
         private OpenApiDocument BuildOpenApiDocument(
@@ -158,10 +178,17 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             OpenApiInfo info,
             EndpointDataSource? endpointDataSource,
             SwaggerGeneratorOptions? swaggerGenOptions,
+            int? globalMaxTop,
             string? host,
             string? basePath)
         {
-            var document = this.CreateBaseOpenApiDocument(model, normalizedRoutePrefix, info, endpointDataSource, host, basePath);
+            var document = this.CreateBaseOpenApiDocument(documentName, model, normalizedRoutePrefix, info, endpointDataSource, swaggerGenOptions, globalMaxTop, host, basePath);
+
+            if (this.generatorOptions.MergeNonODataEndpoints)
+            {
+                NonODataDocumentMerger.Merge(document, documentName, info, swaggerGenOptions, this.serviceProvider, host, basePath);
+            }
+
             this.ApplyDocumentFilters(document, documentName, swaggerGenOptions);
             return document;
         }
@@ -172,34 +199,46 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             string normalizedRoutePrefix,
             OpenApiInfo info,
             EndpointDataSource? endpointDataSource,
-            SwaggerGeneratorOptions swaggerGenOptions,
+            SwaggerGeneratorOptions? swaggerGenOptions,
+            int? globalMaxTop,
             string? host,
             string? basePath)
         {
-            var document = this.CreateBaseOpenApiDocument(model, normalizedRoutePrefix, info, endpointDataSource, host, basePath);
-            var filterContext = this.CreateDocumentFilterContext(documentName);
+            var document = this.CreateBaseOpenApiDocument(documentName, model, normalizedRoutePrefix, info, endpointDataSource, swaggerGenOptions, globalMaxTop, host, basePath);
 
-            ApplySyncDocumentFilters(document, swaggerGenOptions, filterContext);
-
-            foreach (var asyncFilter in swaggerGenOptions.DocumentAsyncFilters)
+            if (this.generatorOptions.MergeNonODataEndpoints)
             {
-                await asyncFilter.ApplyAsync(document, filterContext, default).ConfigureAwait(false);
+                await NonODataDocumentMerger.MergeAsync(document, documentName, info, swaggerGenOptions, this.serviceProvider, host, basePath).ConfigureAwait(false);
+            }
+
+            if (swaggerGenOptions != null && (swaggerGenOptions.DocumentFilters.Count > 0 || swaggerGenOptions.DocumentAsyncFilters.Count > 0))
+            {
+                var filterContext = this.CreateDocumentFilterContext(documentName);
+                ApplySyncDocumentFilters(document, swaggerGenOptions, filterContext);
+
+                foreach (var asyncFilter in swaggerGenOptions.DocumentAsyncFilters)
+                {
+                    await asyncFilter.ApplyAsync(document, filterContext, default).ConfigureAwait(false);
+                }
             }
 
             return document;
         }
 
         private OpenApiDocument CreateBaseOpenApiDocument(
+            string documentName,
             IEdmModel model,
             string normalizedRoutePrefix,
             OpenApiInfo info,
             EndpointDataSource? endpointDataSource,
+            SwaggerGeneratorOptions? swaggerGenOptions,
+            int? globalMaxTop,
             string? host,
             string? basePath)
         {
             var serviceRoot = ODataServerUrlBuilder.BuildServiceRoot(host, basePath, normalizedRoutePrefix);
 
-            IODataPathProvider? innerPathProvider = endpointDataSource != null
+            var innerPathProvider = endpointDataSource != null
                 ? this.documentCache.GetOrCreatePathProvider(model, endpointDataSource, normalizedRoutePrefix)
                 : null;
 
@@ -227,6 +266,14 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
 
             var document = model.ConvertToOpenApi(settings);
 
+            if (endpointDataSource != null
+                && innerPathProvider != null
+                && this.logger != null
+                && !innerPathProvider.GetPaths(model, settings).Any())
+            {
+                this.LogMissingODataEndpointsWarning(documentName, normalizedRoutePrefix, endpointDataSource);
+            }
+
             // Clone OpenApiInfo so document filters mutating swaggerDoc.Info cannot corrupt generator options or cache keys.
             document.Info = info != null ? new OpenApiInfo(info) : new OpenApiInfo();
             document.Servers =
@@ -237,12 +284,28 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 }
             ];
 
+            ODataEndpointMetadataEnricher.ApplySecurityConfiguration(document, swaggerGenOptions);
+
+            Dictionary<string, ODataQueryEndpointPolicy>? endpointPolicies = null;
             if (endpointDataSource != null)
             {
-                EnhanceDocumentWithEndpointMetadata(document, endpointDataSource, normalizedRoutePrefix);
+                endpointPolicies = ODataEndpointMetadataEnricher.EnrichFromEndpoints(
+                    document,
+                    endpointDataSource,
+                    normalizedRoutePrefix,
+                    this.generatorOptions.XmlDocumentationPaths,
+                    CreateDefaultOperation,
+                    ExtractKnownPathParameters);
             }
 
-            ODataQueryOptionsApplier.Apply(document, this.queryOptionsSettings, model);
+            ODataQueryOptionsApplier.Apply(
+                document,
+                this.queryOptionsSettings,
+                model,
+                endpointPolicies,
+                globalMaxTop,
+                this.generatorOptions.UseComponentQueryParameters,
+                reconcileExistingParameters: true);
 
             if (this.generatorOptions.GenerateAdditionalODataPaths)
             {
@@ -250,6 +313,48 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             }
 
             return document;
+        }
+
+        private int? ResolveGlobalMaxTop()
+        {
+            var odataOptions = this.serviceProvider.GetService<IOptions<ODataOptions>>()?.Value;
+            return odataOptions?.QueryConfigurations?.MaxTop;
+        }
+
+        private void LogMissingODataEndpointsWarning(
+            string documentName,
+            string normalizedRoutePrefix,
+            EndpointDataSource endpointDataSource)
+        {
+            if (this.logger == null)
+            {
+                return;
+            }
+
+            var discoveredPrefixes = endpointDataSource.Endpoints
+                .Select(e => e.Metadata.GetMetadata<IODataRoutingMetadata>())
+                .Where(m => m != null)
+                .Select(m => ODataEndpointPathProvider.NormalizePrefix(m?.Prefix))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .Select(p => p.Length == 0 ? "<root>" : p)
+                .ToList();
+
+            var displayPrefix = normalizedRoutePrefix.Length == 0 ? "<root>" : normalizedRoutePrefix;
+
+            if (discoveredPrefixes.Count > 0)
+            {
+                LogNoMatchingEndpointsWithDiscoveredPrefixes(
+                    this.logger,
+                    documentName,
+                    displayPrefix,
+                    string.Join(", ", discoveredPrefixes),
+                    null);
+            }
+            else
+            {
+                LogNoODataEndpointsFound(this.logger, documentName, displayPrefix, null);
+            }
         }
 
         private void ApplyDocumentFilters(
@@ -345,6 +450,16 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 SwaggerDocs = new Dictionary<string, OpenApiInfo>(genOptions.SwaggerGeneratorOptions.SwaggerDocs)
             };
 
+            foreach (var scheme in genOptions.SwaggerGeneratorOptions.SecuritySchemes)
+            {
+                resolved.SecuritySchemes[scheme.Key] = scheme.Value;
+            }
+
+            foreach (var requirement in genOptions.SwaggerGeneratorOptions.SecurityRequirements)
+            {
+                resolved.SecurityRequirements.Add(requirement);
+            }
+
             foreach (var filter in genOptions.SwaggerGeneratorOptions.DocumentFilters)
             {
                 resolved.DocumentFilters.Add(filter);
@@ -398,56 +513,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
 
             edmModel = null!;
             return false;
-        }
-
-        private static void EnhanceDocumentWithEndpointMetadata(
-            OpenApiDocument document,
-            EndpointDataSource endpointDataSource,
-            string normalizedRoutePrefix)
-        {
-            if (document.Paths == null || document.Paths.Count == 0)
-            {
-                return;
-            }
-
-            foreach (var endpoint in endpointDataSource.Endpoints)
-            {
-                var metadata = endpoint.Metadata.GetMetadata<IODataRoutingMetadata>();
-                if (metadata == null)
-                {
-                    continue;
-                }
-
-                var endpointPrefix = ODataEndpointPathProvider.NormalizePrefix(metadata.Prefix);
-                if (!string.Equals(endpointPrefix, normalizedRoutePrefix, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (endpoint is not RouteEndpoint routeEndpoint)
-                {
-                    continue;
-                }
-
-                var pathTemplate = ExtractPathTemplate(routeEndpoint.RoutePattern.RawText, endpointPrefix);
-                if (string.IsNullOrEmpty(pathTemplate)
-                    || !document.Paths.TryGetValue(pathTemplate, out var pathItem)
-                    || pathItem?.Operations is not { } pathOperations)
-                {
-                    continue;
-                }
-
-                var knownPathParams = ExtractKnownPathParameters(pathItem);
-
-                foreach (var method in GetHttpMethods(endpoint))
-                {
-                    var operationType = ParseHttpMethod(method);
-                    if (operationType != null && !pathOperations.ContainsKey(operationType))
-                    {
-                        pathOperations[operationType] = CreateDefaultOperation(operationType, pathTemplate, knownPathParams);
-                    }
-                }
-            }
         }
 
         private static void AddMissingODataPaths(OpenApiDocument document, IEdmModel model)
@@ -1143,34 +1208,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 suffix++;
             }
         }
-
-        private static string? ExtractPathTemplate(string? rawText, string prefix)
-        {
-            if (string.IsNullOrWhiteSpace(rawText))
-            {
-                return null;
-            }
-
-            return ODataEndpointPathProvider.RemovePrefixSegment(rawText, prefix);
-        }
-
-        private static IEnumerable<string> GetHttpMethods(Endpoint endpoint)
-        {
-            var metadata = endpoint.Metadata.GetMetadata<HttpMethodMetadata>();
-            return metadata != null ? metadata.HttpMethods : ["GET"];
-        }
-
-        private static HttpMethod? ParseHttpMethod(string method) => method.ToUpperInvariant() switch
-        {
-            "GET" => HttpMethod.Get,
-            "POST" => HttpMethod.Post,
-            "PUT" => HttpMethod.Put,
-            "PATCH" => HttpMethod.Patch,
-            "DELETE" => HttpMethod.Delete,
-            "HEAD" => HttpMethod.Head,
-            "OPTIONS" => HttpMethod.Options,
-            _ => null
-        };
 
         private static OpenApiOperation CreateDefaultOperation(
             HttpMethod operationType,

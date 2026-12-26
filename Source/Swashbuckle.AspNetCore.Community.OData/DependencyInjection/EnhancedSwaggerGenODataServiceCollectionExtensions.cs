@@ -7,11 +7,14 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Xml;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Microsoft.OpenApi;
+using Microsoft.OpenApi.OData;
 using Swashbuckle.AspNetCore.Community.OData.OpenApi;
 using Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator;
 using Swashbuckle.AspNetCore.Swagger;
@@ -127,13 +130,40 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
                 {
                     opt.SwaggerDoc(doc.Key, doc.Value.Route, doc.Value.Info);
                 }
-            });
 
-            services.Configure<SwaggerGenODataOptions>(swaggerOptions => swaggerOptions.SwaggerGeneratorODataOptions.QueryOptionsSettings = options.QueryOptionsSettings);
+                var generatorOptions = opt.SwaggerGeneratorODataOptions;
+                generatorOptions.QueryOptionsSettings = options.QueryOptionsSettings;
+                generatorOptions.EnableDocumentCaching = options.EnableDocumentCaching;
+                generatorOptions.GenerateAdditionalODataPaths = options.GenerateAdditionalODataPaths;
+                generatorOptions.MergeNonODataEndpoints = options.MergeNonODataEndpoints;
+                generatorOptions.UseComponentQueryParameters = options.UseComponentQueryParameters;
+                generatorOptions.ConfigureOpenApiConvertSettings = options.ConfigureOpenApiConvertSettings;
+
+                foreach (var xmlPath in options.XmlDocumentationPaths)
+                {
+                    generatorOptions.XmlDocumentationPaths.Add(xmlPath);
+                }
+            });
 
             services.AddSwaggerGen(swaggerOptions =>
             {
                 swaggerOptions.DocumentFilter<ODataQueryOptionsDocumentFilter>(options.QueryOptionsSettings);
+
+                foreach (var xmlPath in options.XmlDocumentationPaths)
+                {
+                    if (File.Exists(xmlPath))
+                    {
+                        try
+                        {
+                            swaggerOptions.IncludeXmlComments(xmlPath);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException)
+                        {
+                            // Ignore malformed or unreadable XML files so document generation remains fail-safe.
+                        }
+                    }
+                }
+
                 options.ConfigureSwaggerGen?.Invoke(swaggerOptions);
             });
 
@@ -160,12 +190,46 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
         internal Dictionary<string, (string Route, OpenApiInfo Info)> SwaggerDocs { get; } = [];
 
         /// <summary>
-        /// Settings for OData query options.
+        /// XML documentation file paths to include.
+        /// </summary>
+        internal List<string> XmlDocumentationPaths { get; } = [];
+
+        /// <summary>
+        /// Gets or sets settings for OData query options.
         /// </summary>
         public ODataQueryOptionsSettings QueryOptionsSettings { get; set; } = new();
 
         /// <summary>
-        /// Additional SwaggerGen configuration.
+        /// Gets or sets a value indicating whether generated OpenAPI documents are cached. Default: true.
+        /// </summary>
+        public bool EnableDocumentCaching { get; set; } = true;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether to synthesize additional OData property,
+        /// raw value ($value), and navigation reference ($ref) paths. Default: false.
+        /// </summary>
+        public bool GenerateAdditionalODataPaths { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether non-OData ASP.NET Core endpoints should be merged
+        /// into generated OData OpenAPI documents. Default: false.
+        /// </summary>
+        public bool MergeNonODataEndpoints { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether shared OData query parameters should be emitted
+        /// under <c>components.parameters</c> and referenced via <c>$ref</c>. Default: false.
+        /// </summary>
+        public bool UseComponentQueryParameters { get; set; }
+
+        /// <summary>
+        /// Gets or sets an optional callback to customize <see cref="OpenApiConvertSettings"/>
+        /// used during EDM-to-OpenAPI conversion.
+        /// </summary>
+        public Action<OpenApiConvertSettings>? ConfigureOpenApiConvertSettings { get; set; }
+
+        /// <summary>
+        /// Gets or sets additional SwaggerGen configuration.
         /// </summary>
         public Action<SwaggerGenOptions>? ConfigureSwaggerGen { get; set; }
 
@@ -179,6 +243,22 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
         public ODataSwaggerGenOptions AddDocument(string name, string odataRoute, OpenApiInfo info)
         {
             this.SwaggerDocs[name] = (odataRoute, info);
+            return this;
+        }
+
+        /// <summary>
+        /// Adds an XML documentation file to enrich generated operations with summary and remarks text.
+        /// </summary>
+        /// <param name="filePath">Path to the XML documentation file.</param>
+        /// <returns>This options instance.</returns>
+        public ODataSwaggerGenOptions IncludeXmlComments(string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                throw new ArgumentException("XML documentation file path cannot be null or whitespace.", nameof(filePath));
+            }
+
+            this.XmlDocumentationPaths.Add(filePath);
             return this;
         }
     }

@@ -96,24 +96,30 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
         public bool EnablePagination { get; set; } = true;
 
         /// <summary>
-        /// Gets or sets the example filter expression for documentation.
+        /// Gets or sets a value indicating whether to derive entity-specific example hints in parameter descriptions
+        /// from the EDM model when explicit examples are not configured. Default: true.
         /// </summary>
-        public string FilterExample { get; set; } = "Name eq 'John'";
+        public bool DeriveExamplesFromEdm { get; set; } = true;
 
         /// <summary>
-        /// Gets or sets the example select expression for documentation.
+        /// Gets or sets an optional explicit example filter expression for documentation. Default: null.
         /// </summary>
-        public string SelectExample { get; set; } = "Name,Age,Email";
+        public string? FilterExample { get; set; }
 
         /// <summary>
-        /// Gets or sets the example expand expression for documentation.
+        /// Gets or sets an optional explicit example select expression for documentation. Default: null.
         /// </summary>
-        public string ExpandExample { get; set; } = "Orders";
+        public string? SelectExample { get; set; }
 
         /// <summary>
-        /// Gets or sets the example orderby expression for documentation.
+        /// Gets or sets an optional explicit example expand expression for documentation. Default: null.
         /// </summary>
-        public string OrderByExample { get; set; } = "Name asc";
+        public string? ExpandExample { get; set; }
+
+        /// <summary>
+        /// Gets or sets an optional explicit example orderby expression for documentation. Default: null.
+        /// </summary>
+        public string? OrderByExample { get; set; }
 
         internal ODataQueryOptionsSettings Clone() => new()
         {
@@ -129,6 +135,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
             EnableSearch = this.EnableSearch,
             EnableFormat = this.EnableFormat,
             EnablePagination = this.EnablePagination,
+            DeriveExamplesFromEdm = this.DeriveExamplesFromEdm,
             FilterExample = this.FilterExample,
             SelectExample = this.SelectExample,
             ExpandExample = this.ExpandExample,

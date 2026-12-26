@@ -8,13 +8,23 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json.Nodes;
+using Microsoft.AspNetCore.OData.Query;
 using Microsoft.OData.Edm;
 using Microsoft.OpenApi;
 
 namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
 {
+    /// <summary>
+    /// Per-endpoint OData query constraints discovered from <see cref="EnableQueryAttribute"/>.
+    /// </summary>
+    internal sealed record ODataQueryEndpointPolicy(
+        AllowedQueryOptions? AllowedQueryOptions,
+        int? MaxTop,
+        int? PageSize);
+
     /// <summary>
     /// Applies OData query parameters and pagination notes consistently across
     /// both <see cref="ODataQueryOptionsDocumentFilter"/> and the enhanced generator.
@@ -23,7 +33,37 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
     {
         internal const string PaginationAnnotationNote = "Response includes OData annotations: @odata.count, @odata.nextLink";
 
-        internal static void Apply(OpenApiDocument? document, ODataQueryOptionsSettings settings, IEdmModel? model = null)
+        private const string ComponentFilterKey = "odata-filter";
+        private const string ComponentSelectKey = "odata-select";
+        private const string ComponentExpandKey = "odata-expand";
+        private const string ComponentOrderByKey = "odata-orderby";
+        private const string ComponentTopKey = "odata-top";
+        private const string ComponentSkipKey = "odata-skip";
+        private const string ComponentCountKey = "odata-count";
+        private const string ComponentSearchKey = "odata-search";
+        private const string ComponentFormatKey = "odata-format";
+
+        private static readonly HashSet<string> ManagedQueryParameterNames = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "$filter",
+            "$select",
+            "$expand",
+            "$orderby",
+            "$top",
+            "$skip",
+            "$count",
+            "$search",
+            "$format"
+        };
+
+        internal static void Apply(
+            OpenApiDocument? document,
+            ODataQueryOptionsSettings settings,
+            IEdmModel? model = null,
+            IReadOnlyDictionary<string, ODataQueryEndpointPolicy>? endpointPolicies = null,
+            int? globalMaxTop = null,
+            bool useComponentParameters = false,
+            bool reconcileExistingParameters = false)
         {
             if (document?.Paths == null || document.Paths.Count == 0)
             {
@@ -31,7 +71,8 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
             }
 
             var singletonLookup = BuildSingletonLookup(model);
-            var queryParameters = BuildQueryParameters(settings);
+            var baseMaxTop = ComputeEffectiveMaxTop(settings.MaxTop, globalMaxTop, endpointMaxTop: null);
+            var registeredAnyComponentParameter = false;
 
             foreach (var path in document.Paths)
             {
@@ -50,7 +91,24 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
                     continue;
                 }
 
-                AddParametersToOperation(getOperation, queryParameters);
+                ODataQueryEndpointPolicy? policy = null;
+                endpointPolicies?.TryGetValue(path.Key, out policy);
+
+                var targetEntityType = settings.DeriveExamplesFromEdm && model != null
+                    ? ResolveCollectionEntityType(path.Key, model)
+                    : null;
+
+                var operationParams = BuildOperationQueryParameters(
+                    document,
+                    settings,
+                    targetEntityType,
+                    policy,
+                    baseMaxTop,
+                    globalMaxTop,
+                    useComponentParameters,
+                    ref registeredAnyComponentParameter);
+
+                AddParametersToOperation(getOperation, operationParams, reconcileExistingParameters);
 
                 if (settings.EnablePagination
                     && getOperation.Responses is { } responses
@@ -59,6 +117,11 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
                 {
                     AddPaginationNote(response);
                 }
+            }
+
+            if (registeredAnyComponentParameter)
+            {
+                document.RegisterComponents();
             }
         }
 
@@ -130,6 +193,532 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
             return true;
         }
 
+        internal static (int MaxTop, int DefaultTop) NormalizeTopBounds(int maxTop, int defaultTop)
+        {
+            var clampedMaxTop = Math.Max(0, maxTop);
+            var clampedDefaultTop = clampedMaxTop > 0
+                ? Math.Clamp(defaultTop, 0, clampedMaxTop)
+                : Math.Max(0, defaultTop);
+
+            return (clampedMaxTop, clampedDefaultTop);
+        }
+
+        internal static int ComputeEffectiveMaxTop(int settingsMaxTop, int? globalMaxTop, int? endpointMaxTop)
+        {
+            var effective = Math.Max(0, settingsMaxTop);
+
+            if (globalMaxTop is > 0)
+            {
+                effective = effective > 0 ? Math.Min(effective, globalMaxTop.Value) : globalMaxTop.Value;
+            }
+
+            if (endpointMaxTop is > 0)
+            {
+                effective = effective > 0 ? Math.Min(effective, endpointMaxTop.Value) : endpointMaxTop.Value;
+            }
+
+            return effective;
+        }
+
+        internal static IEdmEntityType? ResolveCollectionEntityType(string path, IEdmModel model)
+        {
+            if (string.IsNullOrWhiteSpace(path) || model.EntityContainer == null)
+            {
+                return null;
+            }
+
+            var segments = path.Trim().Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0)
+            {
+                return null;
+            }
+
+            var firstSegmentName = StripSegmentParameters(segments[0]);
+            var currentType = FindRootEntityType(model, firstSegmentName);
+            if (currentType == null)
+            {
+                return null;
+            }
+
+            for (var i = 1; i < segments.Length; i++)
+            {
+                var segment = segments[i];
+                if (segment.StartsWith('{') && segment.EndsWith('}'))
+                {
+                    continue;
+                }
+
+                var segmentName = StripSegmentParameters(segment);
+                if (currentType.FindProperty(segmentName) is IEdmNavigationProperty navProperty)
+                {
+                    currentType = navProperty.ToEntityType();
+                    continue;
+                }
+
+                if (model.FindDeclaredType(segmentName) is IEdmEntityType castEntityType)
+                {
+                    currentType = castEntityType;
+                    continue;
+                }
+
+                var operationReturnType = TryResolveOperationReturnEntityType(model, segmentName);
+                if (operationReturnType != null)
+                {
+                    currentType = operationReturnType;
+                    continue;
+                }
+
+                return null;
+            }
+
+            return currentType;
+        }
+
+        private static IEdmEntityType? FindRootEntityType(IEdmModel model, string name)
+        {
+            var entitySet = model.EntityContainer.FindEntitySet(name)
+                ?? model.EntityContainer.EntitySets()
+                    .FirstOrDefault(es => string.Equals(es.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (entitySet != null)
+            {
+                return entitySet.EntityType;
+            }
+
+            var singleton = model.EntityContainer.FindSingleton(name)
+                ?? model.EntityContainer.Singletons()
+                    .FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+            return singleton?.EntityType;
+        }
+
+        private static IEdmEntityType? TryResolveOperationReturnEntityType(IEdmModel model, string operationName)
+        {
+            foreach (var operation in model.FindDeclaredOperations(operationName))
+            {
+                var returnType = operation.GetReturn()?.Type;
+                if (returnType == null)
+                {
+                    continue;
+                }
+
+                if (returnType.IsCollection()
+                    && returnType.AsCollection().ElementType().Definition is IEdmEntityType elementEntityType)
+                {
+                    return elementEntityType;
+                }
+            }
+
+            return null;
+        }
+
+        private static string StripSegmentParameters(string segment)
+        {
+            var parenIndex = segment.IndexOf('(');
+            return parenIndex >= 0 ? segment[..parenIndex] : segment;
+        }
+
+        private static List<(string Name, IOpenApiParameter Parameter)> BuildOperationQueryParameters(
+            OpenApiDocument document,
+            ODataQueryOptionsSettings settings,
+            IEdmEntityType? entityType,
+            ODataQueryEndpointPolicy? policy,
+            int baseMaxTop,
+            int? globalMaxTop,
+            bool useComponentParameters,
+            ref bool registeredAnyComponentParameter)
+        {
+            var allowed = policy?.AllowedQueryOptions;
+            var parameters = new List<(string Name, IOpenApiParameter Parameter)>(9);
+
+            if (IsQueryOptionEnabled(settings.EnableFilter, allowed, AllowedQueryOptions.Filter))
+            {
+                var derivedFilter = string.IsNullOrWhiteSpace(settings.FilterExample) && entityType != null
+                    ? DeriveFilterExample(entityType)
+                    : null;
+                var hasCustomOverride = derivedFilter != null;
+
+                IOpenApiParameter param = useComponentParameters && !hasCustomOverride
+                    ? GetOrCreateComponentParameter(
+                        document,
+                        ComponentFilterKey,
+                        () => CreateFilterParameter(settings.FilterExample, derivedExample: null),
+                        ref registeredAnyComponentParameter)
+                    : CreateFilterParameter(settings.FilterExample, derivedFilter);
+
+                parameters.Add(("$filter", param));
+            }
+
+            if (IsQueryOptionEnabled(settings.EnableSelect, allowed, AllowedQueryOptions.Select))
+            {
+                var derivedSelect = string.IsNullOrWhiteSpace(settings.SelectExample) && entityType != null
+                    ? DeriveSelectExample(entityType)
+                    : null;
+                var hasCustomOverride = derivedSelect != null;
+
+                IOpenApiParameter param = useComponentParameters && !hasCustomOverride
+                    ? GetOrCreateComponentParameter(
+                        document,
+                        ComponentSelectKey,
+                        () => CreateSelectParameter(settings.SelectExample, derivedExample: null),
+                        ref registeredAnyComponentParameter)
+                    : CreateSelectParameter(settings.SelectExample, derivedSelect);
+
+                parameters.Add(("$select", param));
+            }
+
+            if (IsQueryOptionEnabled(settings.EnableExpand, allowed, AllowedQueryOptions.Expand))
+            {
+                var derivedExpand = string.IsNullOrWhiteSpace(settings.ExpandExample) && entityType != null
+                    ? DeriveExpandExample(entityType)
+                    : null;
+                var hasCustomOverride = derivedExpand != null;
+
+                IOpenApiParameter param = useComponentParameters && !hasCustomOverride
+                    ? GetOrCreateComponentParameter(
+                        document,
+                        ComponentExpandKey,
+                        () => CreateExpandParameter(settings.ExpandExample, derivedExample: null),
+                        ref registeredAnyComponentParameter)
+                    : CreateExpandParameter(settings.ExpandExample, derivedExpand);
+
+                parameters.Add(("$expand", param));
+            }
+
+            if (IsQueryOptionEnabled(settings.EnableOrderBy, allowed, AllowedQueryOptions.OrderBy))
+            {
+                var derivedOrderBy = string.IsNullOrWhiteSpace(settings.OrderByExample) && entityType != null
+                    ? DeriveOrderByExample(entityType)
+                    : null;
+                var hasCustomOverride = derivedOrderBy != null;
+
+                IOpenApiParameter param = useComponentParameters && !hasCustomOverride
+                    ? GetOrCreateComponentParameter(
+                        document,
+                        ComponentOrderByKey,
+                        () => CreateOrderByParameter(settings.OrderByExample, derivedExample: null),
+                        ref registeredAnyComponentParameter)
+                    : CreateOrderByParameter(settings.OrderByExample, derivedOrderBy);
+
+                parameters.Add(("$orderby", param));
+            }
+
+            if (IsQueryOptionEnabled(settings.EnableTop, allowed, AllowedQueryOptions.Top))
+            {
+                var effectiveMaxTop = ComputeEffectiveMaxTop(settings.MaxTop, globalMaxTop, policy?.MaxTop);
+                var pageSize = policy?.PageSize is > 0 && (effectiveMaxTop == 0 || effectiveMaxTop >= policy.PageSize.Value)
+                    ? policy.PageSize
+                    : null;
+                var hasCustomOverride = effectiveMaxTop != baseMaxTop || pageSize.HasValue;
+
+                IOpenApiParameter param = useComponentParameters && !hasCustomOverride
+                    ? GetOrCreateComponentParameter(
+                        document,
+                        ComponentTopKey,
+                        () => CreateTopParameter(baseMaxTop, pageSize: null),
+                        ref registeredAnyComponentParameter)
+                    : CreateTopParameter(effectiveMaxTop, pageSize);
+
+                parameters.Add(("$top", param));
+            }
+
+            if (IsQueryOptionEnabled(settings.EnableSkip, allowed, AllowedQueryOptions.Skip))
+            {
+                IOpenApiParameter param = useComponentParameters
+                    ? GetOrCreateComponentParameter(document, ComponentSkipKey, CreateSkipParameter, ref registeredAnyComponentParameter)
+                    : CreateSkipParameter();
+
+                parameters.Add(("$skip", param));
+            }
+
+            if (IsQueryOptionEnabled(settings.EnableCount, allowed, AllowedQueryOptions.Count))
+            {
+                IOpenApiParameter param = useComponentParameters
+                    ? GetOrCreateComponentParameter(document, ComponentCountKey, CreateCountParameter, ref registeredAnyComponentParameter)
+                    : CreateCountParameter();
+
+                parameters.Add(("$count", param));
+            }
+
+            if (IsQueryOptionEnabled(settings.EnableSearch, allowed, AllowedQueryOptions.Search))
+            {
+                IOpenApiParameter param = useComponentParameters
+                    ? GetOrCreateComponentParameter(document, ComponentSearchKey, CreateSearchParameter, ref registeredAnyComponentParameter)
+                    : CreateSearchParameter();
+
+                parameters.Add(("$search", param));
+            }
+
+            if (IsQueryOptionEnabled(settings.EnableFormat, allowed, AllowedQueryOptions.Format))
+            {
+                IOpenApiParameter param = useComponentParameters
+                    ? GetOrCreateComponentParameter(document, ComponentFormatKey, CreateFormatParameter, ref registeredAnyComponentParameter)
+                    : CreateFormatParameter();
+
+                parameters.Add(("$format", param));
+            }
+
+            return parameters;
+        }
+
+        private static bool IsQueryOptionEnabled(
+            bool settingEnabled,
+            AllowedQueryOptions? allowedOptions,
+            AllowedQueryOptions optionFlag) =>
+            settingEnabled && (!allowedOptions.HasValue || (allowedOptions.Value & optionFlag) != 0);
+
+        private static OpenApiParameterReference GetOrCreateComponentParameter(
+            OpenApiDocument document,
+            string componentKey,
+            Func<OpenApiParameter> factory,
+            ref bool registeredAnyComponentParameter)
+        {
+            document.Components ??= new OpenApiComponents();
+            document.Components.Parameters ??= new Dictionary<string, IOpenApiParameter>(StringComparer.Ordinal);
+
+            if (!document.Components.Parameters.ContainsKey(componentKey))
+            {
+                document.Components.Parameters[componentKey] = factory();
+                registeredAnyComponentParameter = true;
+            }
+
+            return new OpenApiParameterReference(componentKey, document);
+        }
+
+        private static OpenApiParameter CreateFilterParameter(string? explicitExample, string? derivedExample)
+        {
+            var description = !string.IsNullOrWhiteSpace(derivedExample)
+                ? $"Filter the results using OData filter expressions. Example: $filter={derivedExample}"
+                : "Filter the results using OData filter expressions.";
+
+            return new OpenApiParameter
+            {
+                Name = "$filter",
+                In = ParameterLocation.Query,
+                Description = description,
+                Required = false,
+                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                Example = !string.IsNullOrWhiteSpace(explicitExample) ? JsonValue.Create(explicitExample) : null
+            };
+        }
+
+        private static OpenApiParameter CreateSelectParameter(string? explicitExample, string? derivedExample)
+        {
+            var description = !string.IsNullOrWhiteSpace(derivedExample)
+                ? $"Select specific properties to include in the response. Example: $select={derivedExample}"
+                : "Select specific properties to include in the response.";
+
+            return new OpenApiParameter
+            {
+                Name = "$select",
+                In = ParameterLocation.Query,
+                Description = description,
+                Required = false,
+                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                Example = !string.IsNullOrWhiteSpace(explicitExample) ? JsonValue.Create(explicitExample) : null
+            };
+        }
+
+        private static OpenApiParameter CreateExpandParameter(string? explicitExample, string? derivedExample)
+        {
+            var description = !string.IsNullOrWhiteSpace(derivedExample)
+                ? $"Expand related entities. Example: $expand={derivedExample}"
+                : "Expand related entities.";
+
+            return new OpenApiParameter
+            {
+                Name = "$expand",
+                In = ParameterLocation.Query,
+                Description = description,
+                Required = false,
+                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                Example = !string.IsNullOrWhiteSpace(explicitExample) ? JsonValue.Create(explicitExample) : null
+            };
+        }
+
+        private static OpenApiParameter CreateOrderByParameter(string? explicitExample, string? derivedExample)
+        {
+            var description = !string.IsNullOrWhiteSpace(derivedExample)
+                ? $"Order results by properties. Example: $orderby={derivedExample}"
+                : "Order results by properties.";
+
+            return new OpenApiParameter
+            {
+                Name = "$orderby",
+                In = ParameterLocation.Query,
+                Description = description,
+                Required = false,
+                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+                Example = !string.IsNullOrWhiteSpace(explicitExample) ? JsonValue.Create(explicitExample) : null
+            };
+        }
+
+        private static OpenApiParameter CreateTopParameter(int maxTop, int? pageSize)
+        {
+            var topSchema = new OpenApiSchema
+            {
+                Type = JsonSchemaType.Integer,
+                Format = "int32",
+                Minimum = "0"
+            };
+
+            if (maxTop > 0)
+            {
+                topSchema.Maximum = maxTop.ToString(CultureInfo.InvariantCulture);
+            }
+
+            var description = maxTop > 0
+                ? $"Limit the number of results. Maximum: {maxTop}."
+                : "Limit the number of results.";
+
+            if (pageSize is > 0)
+            {
+                description = $"{description} Server page size: {pageSize.Value}.";
+            }
+
+            return new OpenApiParameter
+            {
+                Name = "$top",
+                In = ParameterLocation.Query,
+                Description = description,
+                Required = false,
+                Schema = topSchema
+            };
+        }
+
+        private static OpenApiParameter CreateSkipParameter() => new()
+        {
+            Name = "$skip",
+            In = ParameterLocation.Query,
+            Description = "Skip the first N results (for pagination).",
+            Required = false,
+            Schema = new OpenApiSchema
+            {
+                Type = JsonSchemaType.Integer,
+                Format = "int32",
+                Minimum = "0"
+            }
+        };
+
+        private static OpenApiParameter CreateCountParameter() => new()
+        {
+            Name = "$count",
+            In = ParameterLocation.Query,
+            Description = "Include total count of results in response. Set to true to include @odata.count in response.",
+            Required = false,
+            Schema = new OpenApiSchema { Type = JsonSchemaType.Boolean }
+        };
+
+        private static OpenApiParameter CreateSearchParameter() => new()
+        {
+            Name = "$search",
+            In = ParameterLocation.Query,
+            Description = "Free-text search across entity properties.",
+            Required = false,
+            Schema = new OpenApiSchema { Type = JsonSchemaType.String }
+        };
+
+        private static OpenApiParameter CreateFormatParameter() => new()
+        {
+            Name = "$format",
+            In = ParameterLocation.Query,
+            Description = "Specify response format. Examples: application/json, application/json;odata.metadata=minimal",
+            Required = false,
+            Schema = new OpenApiSchema
+            {
+                Type = JsonSchemaType.String,
+                Enum =
+                [
+                    JsonValue.Create("application/json"),
+                    JsonValue.Create("application/json;odata.metadata=none"),
+                    JsonValue.Create("application/json;odata.metadata=minimal"),
+                    JsonValue.Create("application/json;odata.metadata=full")
+                ]
+            }
+        };
+
+        private static string? DeriveSelectExample(IEdmEntityType entityType)
+        {
+            var names = entityType.StructuralProperties()
+                .Select(p => p.Name)
+                .Take(3)
+                .ToList();
+
+            return names.Count > 0 ? string.Join(",", names) : null;
+        }
+
+        private static string? DeriveExpandExample(IEdmEntityType entityType)
+        {
+            var names = entityType.NavigationProperties()
+                .Select(n => n.Name)
+                .Take(3)
+                .ToList();
+
+            return names.Count > 0 ? string.Join(",", names) : null;
+        }
+
+        private static string? DeriveOrderByExample(IEdmEntityType entityType)
+        {
+            var sortableProperties = entityType.StructuralProperties()
+                .Where(IsSortablePrimitiveProperty)
+                .ToList();
+
+            if (sortableProperties.Count == 0)
+            {
+                return null;
+            }
+
+            var keyNames = new HashSet<string>(entityType.Key().Select(k => k.Name), StringComparer.OrdinalIgnoreCase);
+            var preferred = sortableProperties.FirstOrDefault(p => !keyNames.Contains(p.Name)) ?? sortableProperties[0];
+            return $"{preferred.Name} asc";
+        }
+
+        private static string? DeriveFilterExample(IEdmEntityType entityType)
+        {
+            var primitiveProperties = entityType.StructuralProperties()
+                .Where(p => p.Type.IsPrimitive())
+                .ToList();
+
+            var stringProp = primitiveProperties.FirstOrDefault(p => p.Type.PrimitiveKind() == EdmPrimitiveTypeKind.String);
+            if (stringProp != null)
+            {
+                return $"{stringProp.Name} eq 'sample'";
+            }
+
+            var numericProp = primitiveProperties.FirstOrDefault(p => IsNumericPrimitive(p.Type.PrimitiveKind()));
+            if (numericProp != null)
+            {
+                return $"{numericProp.Name} gt 0";
+            }
+
+            var boolProp = primitiveProperties.FirstOrDefault(p => p.Type.PrimitiveKind() == EdmPrimitiveTypeKind.Boolean);
+            if (boolProp != null)
+            {
+                return $"{boolProp.Name} eq true";
+            }
+
+            return null;
+        }
+
+        private static bool IsSortablePrimitiveProperty(IEdmStructuralProperty property)
+        {
+            if (!property.Type.IsPrimitive())
+            {
+                return false;
+            }
+
+            var kind = property.Type.PrimitiveKind();
+            return kind is not (EdmPrimitiveTypeKind.Stream or EdmPrimitiveTypeKind.Binary or EdmPrimitiveTypeKind.None);
+        }
+
+        private static bool IsNumericPrimitive(EdmPrimitiveTypeKind kind) => kind is
+            EdmPrimitiveTypeKind.Byte or
+            EdmPrimitiveTypeKind.SByte or
+            EdmPrimitiveTypeKind.Int16 or
+            EdmPrimitiveTypeKind.Int32 or
+            EdmPrimitiveTypeKind.Int64 or
+            EdmPrimitiveTypeKind.Single or
+            EdmPrimitiveTypeKind.Double or
+            EdmPrimitiveTypeKind.Decimal;
+
         private static bool IsExplicitCollectionResponse(OpenApiDocument document, OpenApiOperation operation)
         {
             if (operation.Responses == null
@@ -197,16 +786,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
             }
 
             return false;
-        }
-
-        internal static (int MaxTop, int DefaultTop) NormalizeTopBounds(int maxTop, int defaultTop)
-        {
-            var clampedMaxTop = Math.Max(0, maxTop);
-            var clampedDefaultTop = clampedMaxTop > 0
-                ? Math.Clamp(defaultTop, 0, clampedMaxTop)
-                : Math.Max(0, defaultTop);
-
-            return (clampedMaxTop, clampedDefaultTop);
         }
 
         private static bool IsSingleEntityResponse(OpenApiDocument document, OpenApiOperation operation)
@@ -325,177 +904,32 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
             return lookup.Count > 0 ? lookup : null;
         }
 
-        private static List<OpenApiParameter> BuildQueryParameters(ODataQueryOptionsSettings settings)
+        private static void AddParametersToOperation(
+            OpenApiOperation operation,
+            List<(string Name, IOpenApiParameter Parameter)> queryParameters,
+            bool reconcileExistingParameters)
         {
-            var parameters = new List<OpenApiParameter>(9);
+            var operationParameters = operation.Parameters ??= [];
 
-            if (settings.EnableFilter)
+            if (reconcileExistingParameters && operationParameters.Count > 0)
             {
-                parameters.Add(new OpenApiParameter
+                for (var i = operationParameters.Count - 1; i >= 0; i--)
                 {
-                    Name = "$filter",
-                    In = ParameterLocation.Query,
-                    Description = "Filter the results using OData filter expressions. " +
-                        "Examples: Name eq 'John', Age gt 18, contains(Name, 'Smith')",
-                    Required = false,
-                    Schema = new OpenApiSchema { Type = JsonSchemaType.String },
-                    Example = settings.FilterExample != null ? JsonValue.Create(settings.FilterExample) : null
-                });
-            }
-
-            if (settings.EnableSelect)
-            {
-                parameters.Add(new OpenApiParameter
-                {
-                    Name = "$select",
-                    In = ParameterLocation.Query,
-                    Description = "Select specific properties to include in the response. " +
-                        "Example: $select=Name,Age,Email",
-                    Required = false,
-                    Schema = new OpenApiSchema { Type = JsonSchemaType.String },
-                    Example = settings.SelectExample != null ? JsonValue.Create(settings.SelectExample) : null
-                });
-            }
-
-            if (settings.EnableExpand)
-            {
-                parameters.Add(new OpenApiParameter
-                {
-                    Name = "$expand",
-                    In = ParameterLocation.Query,
-                    Description = "Expand related entities. " +
-                        "Examples: $expand=Orders, $expand=Orders($filter=Amount gt 100)",
-                    Required = false,
-                    Schema = new OpenApiSchema { Type = JsonSchemaType.String },
-                    Example = settings.ExpandExample != null ? JsonValue.Create(settings.ExpandExample) : null
-                });
-            }
-
-            if (settings.EnableOrderBy)
-            {
-                parameters.Add(new OpenApiParameter
-                {
-                    Name = "$orderby",
-                    In = ParameterLocation.Query,
-                    Description = "Order results by properties. " +
-                        "Examples: $orderby=Name, $orderby=Age desc, $orderby=Name asc,Age desc",
-                    Required = false,
-                    Schema = new OpenApiSchema { Type = JsonSchemaType.String },
-                    Example = settings.OrderByExample != null ? JsonValue.Create(settings.OrderByExample) : null
-                });
-            }
-
-            if (settings.EnableTop)
-            {
-                var (clampedMaxTop, clampedDefaultTop) = NormalizeTopBounds(settings.MaxTop, settings.DefaultTop);
-                var topSchema = new OpenApiSchema
-                {
-                    Type = JsonSchemaType.Integer,
-                    Format = "int32",
-                    Minimum = "0",
-                    Default = JsonValue.Create(clampedDefaultTop)
-                };
-
-                if (clampedMaxTop > 0)
-                {
-                    topSchema.Maximum = clampedMaxTop.ToString(CultureInfo.InvariantCulture);
-                }
-
-                var topDescription = clampedMaxTop > 0
-                    ? $"Limit the number of results. Maximum: {clampedMaxTop}"
-                    : "Limit the number of results.";
-
-                parameters.Add(new OpenApiParameter
-                {
-                    Name = "$top",
-                    In = ParameterLocation.Query,
-                    Description = topDescription,
-                    Required = false,
-                    Schema = topSchema,
-                    Example = JsonValue.Create(clampedDefaultTop)
-                });
-            }
-
-            if (settings.EnableSkip)
-            {
-                parameters.Add(new OpenApiParameter
-                {
-                    Name = "$skip",
-                    In = ParameterLocation.Query,
-                    Description = "Skip the first N results (for pagination).",
-                    Required = false,
-                    Schema = new OpenApiSchema
+                    var existing = operationParameters[i];
+                    if ((existing.In == null || existing.In == ParameterLocation.Query)
+                        && !string.IsNullOrEmpty(existing.Name)
+                        && ManagedQueryParameterNames.Contains(existing.Name))
                     {
-                        Type = JsonSchemaType.Integer,
-                        Format = "int32",
-                        Minimum = "0",
-                        Default = JsonValue.Create(0)
-                    },
-                    Example = JsonValue.Create(0)
-                });
-            }
-
-            if (settings.EnableCount)
-            {
-                parameters.Add(new OpenApiParameter
-                {
-                    Name = "$count",
-                    In = ParameterLocation.Query,
-                    Description = "Include total count of results in response. " +
-                        "Set to true to include @odata.count in response.",
-                    Required = false,
-                    Schema = new OpenApiSchema { Type = JsonSchemaType.Boolean },
-                    Example = JsonValue.Create(false)
-                });
-            }
-
-            if (settings.EnableSearch)
-            {
-                parameters.Add(new OpenApiParameter
-                {
-                    Name = "$search",
-                    In = ParameterLocation.Query,
-                    Description = "Free-text search across entity properties. " +
-                        "Example: $search=blue shirt",
-                    Required = false,
-                    Schema = new OpenApiSchema { Type = JsonSchemaType.String }
-                });
-            }
-
-            if (settings.EnableFormat)
-            {
-                parameters.Add(new OpenApiParameter
-                {
-                    Name = "$format",
-                    In = ParameterLocation.Query,
-                    Description = "Specify response format. " +
-                        "Examples: application/json, application/json;odata.metadata=minimal",
-                    Required = false,
-                    Schema = new OpenApiSchema
-                    {
-                        Type = JsonSchemaType.String,
-                        Enum =
-                        [
-                            JsonValue.Create("application/json"),
-                            JsonValue.Create("application/json;odata.metadata=none"),
-                            JsonValue.Create("application/json;odata.metadata=minimal"),
-                            JsonValue.Create("application/json;odata.metadata=full")
-                        ]
+                        operationParameters.RemoveAt(i);
                     }
-                });
+                }
             }
 
-            return parameters;
-        }
-
-        private static void AddParametersToOperation(OpenApiOperation operation, List<OpenApiParameter> queryParameters)
-        {
             if (queryParameters.Count == 0)
             {
                 return;
             }
 
-            var operationParameters = operation.Parameters ??= [];
             HashSet<string>? existingNames = null;
 
             if (operationParameters.Count > 0)
@@ -503,16 +937,16 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
                 existingNames = new HashSet<string>(operationParameters.Count, StringComparer.OrdinalIgnoreCase);
                 foreach (var existing in operationParameters)
                 {
-                    if (existing.Name != null)
+                    if (!string.IsNullOrEmpty(existing.Name))
                     {
                         existingNames.Add(existing.Name);
                     }
                 }
             }
 
-            foreach (var parameter in queryParameters)
+            foreach (var (name, parameter) in queryParameters)
             {
-                if (existingNames == null || (parameter.Name != null && !existingNames.Contains(parameter.Name)))
+                if (existingNames == null || !existingNames.Contains(name))
                 {
                     operationParameters.Add(parameter);
                 }

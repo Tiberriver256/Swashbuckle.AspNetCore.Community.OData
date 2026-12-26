@@ -24,75 +24,50 @@ builder.Services.AddControllers()
 // ENHANCED ODATA SWAGGER CONFIGURATION
 // ==========================================
 
-// Option 1: Enhanced with query options (RECOMMENDED)
-builder.Services.AddEnhancedSwaggerGenODataWithQueryOptions(
-    odataSetupAction: opt =>
-    {
-        // Document 1: Default OData route
-        opt.SwaggerDoc(
-            "v1",
-            "odata",
-            new OpenApiInfo
-            {
-                Title = "OData Validation API (v1)",
-                Version = "v1",
-                Description = "Full OData query support: $filter, $select, $expand, $orderby, $top, $skip, $count, $search"
-            }
-        );
-
-        // Document 2: Version 2 route
-        opt.SwaggerDoc(
-            "v2",
-            "v2",
-            new OpenApiInfo
-            {
-                Title = "OData Validation API (v2)",
-                Version = "v2",
-                Description = "Advanced OData with functions and actions"
-            }
-        );
-    },
-    queryOptionsSettings: new ODataQueryOptionsSettings
-    {
-        // Enable all query options
-        EnableFilter = true,
-        EnableSelect = true,
-        EnableExpand = true,
-        EnableOrderBy = true,
-        EnableTop = true,
-        EnableSkip = true,
-        EnableCount = true,
-        EnableSearch = true,
-        EnableFormat = true,
-        EnablePagination = true,
-
-        // Pagination settings
-        MaxTop = 100,
-        DefaultTop = 25,
-
-        // Examples for documentation
-        FilterExample = "Name eq 'Product A' and Price gt 100",
-        SelectExample = "Id,Name,Price,Category",
-        ExpandExample = "Category($select=Name),Supplier",
-        OrderByExample = "Price desc,Name asc"
-    }
-);
-
-// Add standard SwaggerGen for any non-OData endpoints
-builder.Services.AddSwaggerGen(c =>
+builder.Services.AddSwaggerGenForOData(opt =>
 {
-    c.SwaggerDoc("non-odata", new OpenApiInfo
-    {
-        Title = "Non-OData API",
-        Version = "v1"
-    });
+    // Document 1: Default OData route
+    opt.AddDocument(
+        "v1",
+        "odata",
+        new OpenApiInfo
+        {
+            Title = "OData Validation API (v1)",
+            Version = "v1",
+            Description = "Full OData query support: $filter, $select, $expand, $orderby, $top, $skip, $count, $search"
+        });
 
-    // Enable XML comments
+    // Document 2: Version 2 route
+    opt.AddDocument(
+        "v2",
+        "v2",
+        new OpenApiInfo
+        {
+            Title = "OData Validation API (v2)",
+            Version = "v2",
+            Description = "Advanced OData with functions and actions"
+        });
+
+    opt.UseComponentQueryParameters = true;
+    opt.QueryOptionsSettings.EnableSearch = true;
+    opt.QueryOptionsSettings.MaxTop = 100;
+
+    // Enable XML comments when generated
     var xmlFile = Path.Combine(AppContext.BaseDirectory, "ValidationHarness.xml");
     if (File.Exists(xmlFile))
     {
-        c.IncludeXmlComments(xmlFile);
+        opt.IncludeXmlComments(xmlFile);
     }
+
+    // Standard SwaggerGen document for non-OData endpoints
+    opt.ConfigureSwaggerGen = c =>
+    {
+        c.SwaggerDoc("non-odata", new OpenApiInfo
+        {
+            Title = "Non-OData API",
+            Version = "v1"
+        });
+    };
 });
 
 var app = builder.Build();

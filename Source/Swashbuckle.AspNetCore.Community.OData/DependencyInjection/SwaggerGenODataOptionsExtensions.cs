@@ -1,3 +1,4 @@
+using System;
 using Microsoft.OpenApi;
 
 namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
@@ -21,5 +22,24 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
             OpenApiInfo info
         ) =>
             swaggerGenODataOptions.SwaggerGeneratorODataOptions.SwaggerDocs[name] = (odataRoute, info);
+
+        /// <summary>
+        /// Adds an XML documentation file to enrich generated OData operations with summary and remarks text.
+        /// </summary>
+        /// <param name="swaggerGenODataOptions">The options to modify.</param>
+        /// <param name="filePath">The path to the XML documentation file.</param>
+        /// <returns>The modified options instance.</returns>
+        public static SwaggerGenODataOptions IncludeXmlComments(
+            this SwaggerGenODataOptions swaggerGenODataOptions,
+            string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath))
+            {
+                throw new ArgumentException("XML documentation file path cannot be null or whitespace.", nameof(filePath));
+            }
+
+            swaggerGenODataOptions.SwaggerGeneratorODataOptions.XmlDocumentationPaths.Add(filePath);
+            return swaggerGenODataOptions;
+        }
     }
 }
