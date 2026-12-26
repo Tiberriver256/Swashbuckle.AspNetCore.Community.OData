@@ -1,6 +1,8 @@
+using System;
 using System.Collections.Generic;
 using Microsoft.OData.Edm;
 using Microsoft.OpenApi;
+using Microsoft.OpenApi.OData;
 using Swashbuckle.AspNetCore.Community.OData.OpenApi;
 
 namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
@@ -34,5 +36,24 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
         /// Gets or sets settings for generated OData query options.
         /// </summary>
         public ODataQueryOptionsSettings QueryOptionsSettings { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether generated OpenAPI documents are cached
+        /// until the endpoint data source, EDM model, or generator options change. Default: true.
+        /// </summary>
+        public bool EnableDocumentCaching { get; set; } = true;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether to synthesize additional OData property,
+        /// raw value ($value), and navigation reference ($ref) paths beyond those produced by
+        /// Microsoft.OpenApi.OData. Default: false.
+        /// </summary>
+        public bool GenerateAdditionalODataPaths { get; set; }
+
+        /// <summary>
+        /// Gets or sets an optional callback to customize <see cref="OpenApiConvertSettings"/>
+        /// used during EDM-to-OpenAPI conversion.
+        /// </summary>
+        public Action<OpenApiConvertSettings>? ConfigureOpenApiConvertSettings { get; set; }
     }
 }

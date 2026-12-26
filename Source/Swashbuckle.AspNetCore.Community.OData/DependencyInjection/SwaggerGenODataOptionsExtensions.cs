@@ -20,9 +20,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
             string odataRoute,
             OpenApiInfo info
         ) =>
-            swaggerGenODataOptions.SwaggerGeneratorODataOptions.SwaggerDocs.Add(
-                name,
-                (odataRoute, info)
-            );
+            swaggerGenODataOptions.SwaggerGeneratorODataOptions.SwaggerDocs[name] = (odataRoute, info);
     }
 }

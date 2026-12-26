@@ -7,11 +7,11 @@
 
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.OData.Routing;
 using Microsoft.AspNetCore.OData.Routing.Template;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Primitives;
 using Microsoft.OData.Edm;
 using Microsoft.OpenApi.OData;
 using Microsoft.OpenApi.OData.Edm;
@@ -33,8 +33,13 @@ namespace Swashbuckle.AspNetCore.Community.OData.ODataRouting
     {
         private readonly IEdmModel modelValue = model ?? throw new ArgumentNullException(nameof(model));
         private readonly EndpointDataSource endpointDataSourceValue = endpointDataSource ?? throw new ArgumentNullException(nameof(endpointDataSource));
-        private readonly string routePrefixValue = routePrefix ?? string.Empty;
-        private readonly IList<ODataPath> paths = [];
+        private readonly string normalizedRoutePrefix = NormalizePrefix(routePrefix);
+#if NET9_0_OR_GREATER
+        private readonly System.Threading.Lock syncRoot = new();
+#else
+        private readonly object syncRoot = new();
+#endif
+        private CachedPathsSnapshot? cachedSnapshot;
 
         /// <inheritdoc/>
         public bool CanFilter(IEdmElement element) => true;
@@ -42,157 +47,34 @@ namespace Swashbuckle.AspNetCore.Community.OData.ODataRouting
         /// <inheritdoc/>
         public IEnumerable<ODataPath> GetPaths(IEdmModel model, OpenApiConvertSettings settings)
         {
-            if (this.paths.Count > 0)
+            var effectiveModel = model ?? this.modelValue;
+
+            var snapshot = this.cachedSnapshot;
+            if (snapshot != null && ReferenceEquals(snapshot.Model, effectiveModel) && !snapshot.ChangeToken.HasChanged)
             {
-                return this.paths;
+                return snapshot.Paths;
             }
 
-            this.CollectPathsFromEndpoints();
-            return this.paths;
-        }
-
-        /// <summary>
-        /// Collects OData paths from actual ASP.NET Core endpoints.
-        /// </summary>
-        private void CollectPathsFromEndpoints()
-        {
-            var templateToPathDict = new Dictionary<string, ODataPath>();
-
-            foreach (var endpoint in this.endpointDataSourceValue.Endpoints)
+            lock (this.syncRoot)
             {
-                var metadata = endpoint.Metadata.GetMetadata<IODataRoutingMetadata>();
-                if (metadata == null)
+                snapshot = this.cachedSnapshot;
+                if (snapshot != null && ReferenceEquals(snapshot.Model, effectiveModel) && !snapshot.ChangeToken.HasChanged)
                 {
-                    continue;
+                    return snapshot.Paths;
                 }
 
-                // Filter by route prefix
-                if (!string.IsNullOrEmpty(this.routePrefixValue) && !metadata.Prefix.Equals(this.routePrefixValue, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (endpoint is not RouteEndpoint routeEndpoint)
-                {
-                    continue;
-                }
-
-                // Extract route template (remove prefix)
-                var routeTemplate = ExtractRouteTemplate(routeEndpoint, metadata.Prefix);
-                if (string.IsNullOrEmpty(routeTemplate))
-                {
-                    continue;
-                }
-
-                // Get HTTP methods from endpoint
-                var httpMethods = GetHttpMethods(endpoint).ToArray();
-                if (httpMethods.Length == 0)
-                {
-                    // Default to GET if no methods specified
-                    httpMethods = ["GET"];
-                }
-
-                // Check for existing path with same template
-                if (templateToPathDict.TryGetValue(routeTemplate, out var existingPath))
-                {
-                    foreach (var method in httpMethods.Where(method => !existingPath.HttpMethods.Contains(method)))
-                    {
-                        existingPath.HttpMethods.Add(method);
-                    }
-
-                    continue;
-                }
-
-                // Translate path template to ODataPath
-                var path = TranslatePathTemplate(metadata.Template, this.modelValue);
-                if (path == null)
-                {
-                    continue;
-                }
-
-                // Store the original route template for accurate path generation
-                path.PathTemplate = routeTemplate;
-
-                // Add HTTP methods
-                foreach (var method in httpMethods)
-                {
-                    path.HttpMethods.Add(method);
-                }
-
-                this.paths.Add(path);
-                templateToPathDict[routeTemplate] = path;
+                // Capture the change token before reading endpoints so concurrent updates invalidate the cache.
+                var changeToken = this.endpointDataSourceValue.GetChangeToken();
+                var collected = this.CollectPathsFromEndpoints(effectiveModel);
+                this.cachedSnapshot = new CachedPathsSnapshot(effectiveModel, changeToken, collected);
+                return collected;
             }
         }
 
-        /// <summary>
-        /// Extracts the route template from a RouteEndpoint, removing the OData prefix.
-        /// </summary>
-        private static string? ExtractRouteTemplate(RouteEndpoint routeEndpoint, string prefix)
-        {
-            var rawText = routeEndpoint.RoutePattern.RawText;
-            if (string.IsNullOrWhiteSpace(rawText))
-            {
-                return null;
-            }
+        internal static string NormalizePrefix(string? prefix) =>
+            string.IsNullOrWhiteSpace(prefix) ? string.Empty : prefix.Trim().Trim('/');
 
-            return RemovePrefixSegment(rawText, prefix);
-        }
-
-        /// <summary>
-        /// Gets HTTP methods from endpoint metadata.
-        /// </summary>
-        private static IEnumerable<string> GetHttpMethods(Endpoint endpoint)
-        {
-            var httpMethodMetadata = endpoint.Metadata.GetMetadata<HttpMethodMetadata>();
-            return httpMethodMetadata?.HttpMethods ?? Enumerable.Empty<string>();
-        }
-
-        /// <summary>
-        /// Translates an ODataPathTemplate to an ODataPath with actual segment mappings.
-        /// </summary>
-        private static ODataPath? TranslatePathTemplate(ODataPathTemplate template, IEdmModel model)
-        {
-            if (template.Count == 0)
-            {
-                return null;
-            }
-
-            var segments = new List<ODataSegment>();
-
-            foreach (var segment in template)
-            {
-                var translatedSegment = TranslateSegment(segment, model);
-                if (translatedSegment != null)
-                {
-                    segments.Add(translatedSegment);
-                }
-            }
-
-            return segments.Count > 0 ? new ODataPath(segments) : null;
-        }
-
-        /// <summary>
-        /// Translates a segment template to an OData segment.
-        /// </summary>
-        private static ODataSegment? TranslateSegment(ODataSegmentTemplate segment, IEdmModel model) => segment switch
-        {
-            EntitySetSegmentTemplate entitySet => new ODataNavigationSourceSegment(entitySet.Segment.EntitySet),
-            SingletonSegmentTemplate singleton => new ODataNavigationSourceSegment(singleton.Singleton),
-            KeySegmentTemplate key => new ODataKeySegment(key.EntityType, key.KeyMappings),
-            CastSegmentTemplate cast when cast.ExpectedType is IEdmEntityType entityType => new ODataTypeCastSegment(entityType, model),
-            NavigationSegmentTemplate navigation => new ODataNavigationPropertySegment(navigation.Segment.NavigationProperty),
-            NavigationLinkSegmentTemplate navLink => new ODataNavigationPropertySegment(navLink.NavigationProperty),
-            FunctionSegmentTemplate function => new ODataOperationSegment(function.Function),
-            ActionSegmentTemplate action => new ODataOperationSegment(action.Action),
-            FunctionImportSegmentTemplate funcImport => new ODataOperationImportSegment(funcImport.FunctionImport, funcImport.ParameterMappings),
-            ActionImportSegmentTemplate actionImport => new ODataOperationImportSegment(actionImport.ActionImport),
-            PropertySegmentTemplate property when property.Property.Type.IsComplex() => new ODataComplexPropertySegment(property.Property),
-            CountSegmentTemplate => new ODataDollarCountSegment(),
-            MetadataSegmentTemplate => new ODataMetadataSegment(),
-            _ => null
-        };
-
-        private static string RemovePrefixSegment(string rawText, string prefix)
+        internal static string RemovePrefixSegment(string rawText, string? prefix)
         {
             var normalizedPath = rawText.Trim();
             if (!normalizedPath.StartsWith('/'))
@@ -200,12 +82,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.ODataRouting
                 normalizedPath = "/" + normalizedPath.TrimStart('/');
             }
 
-            if (string.IsNullOrWhiteSpace(prefix))
-            {
-                return normalizedPath;
-            }
-
-            var normalizedPrefix = prefix.Trim().Trim('/');
+            var normalizedPrefix = NormalizePrefix(prefix);
             if (normalizedPrefix.Length == 0)
             {
                 return normalizedPath;
@@ -229,5 +106,207 @@ namespace Swashbuckle.AspNetCore.Community.OData.ODataRouting
 
             return normalizedPath;
         }
+
+        private List<ODataPath> CollectPathsFromEndpoints(IEdmModel effectiveModel)
+        {
+            var collectedPaths = new List<ODataPath>();
+            var templateToPathDict = new Dictionary<string, ODataPath>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var endpoint in this.endpointDataSourceValue.Endpoints)
+            {
+                var metadata = endpoint.Metadata.GetMetadata<IODataRoutingMetadata>();
+                if (metadata == null)
+                {
+                    continue;
+                }
+
+                var endpointPrefix = NormalizePrefix(metadata.Prefix);
+                if (!string.Equals(endpointPrefix, this.normalizedRoutePrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (endpoint is not RouteEndpoint routeEndpoint)
+                {
+                    continue;
+                }
+
+                var routeTemplate = ExtractRouteTemplate(routeEndpoint, endpointPrefix);
+                if (string.IsNullOrEmpty(routeTemplate))
+                {
+                    continue;
+                }
+
+                var httpMethods = GetNormalizedHttpMethods(endpoint);
+
+                if (templateToPathDict.TryGetValue(routeTemplate, out var existingPath))
+                {
+                    AddHttpMethods(existingPath, httpMethods);
+                    continue;
+                }
+
+                var path = TranslatePathTemplate(metadata.Template, effectiveModel);
+                if (path == null || !SafeODataPathProvider.IsSafePath(path))
+                {
+                    continue;
+                }
+
+                path.PathTemplate = routeTemplate;
+                AddHttpMethods(path, httpMethods);
+
+                collectedPaths.Add(path);
+                templateToPathDict[routeTemplate] = path;
+            }
+
+            return collectedPaths;
+        }
+
+        private static string? ExtractRouteTemplate(RouteEndpoint routeEndpoint, string prefix)
+        {
+            var rawText = routeEndpoint.RoutePattern.RawText;
+            if (string.IsNullOrWhiteSpace(rawText))
+            {
+                return null;
+            }
+
+            return RemovePrefixSegment(rawText, prefix);
+        }
+
+        private static List<string> GetNormalizedHttpMethods(Endpoint endpoint)
+        {
+            var httpMethodMetadata = endpoint.Metadata.GetMetadata<HttpMethodMetadata>();
+            var result = new List<string>();
+
+            if (httpMethodMetadata != null)
+            {
+                foreach (var method in httpMethodMetadata.HttpMethods)
+                {
+                    if (!string.IsNullOrWhiteSpace(method))
+                    {
+                        var normalized = method.Trim().ToUpperInvariant();
+                        if (!result.Contains(normalized))
+                        {
+                            result.Add(normalized);
+                        }
+                    }
+                }
+            }
+
+            if (result.Count == 0)
+            {
+                result.Add("GET");
+            }
+
+            return result;
+        }
+
+        private static void AddHttpMethods(ODataPath path, List<string> httpMethods)
+        {
+            foreach (var method in httpMethods)
+            {
+                path.HttpMethods.Add(method);
+            }
+        }
+
+        private static ODataPath? TranslatePathTemplate(ODataPathTemplate? template, IEdmModel model)
+        {
+            if (template == null || template.Count == 0)
+            {
+                return null;
+            }
+
+            var segments = new List<ODataSegment>(template.Count);
+
+            foreach (var segment in template)
+            {
+                if (!TryTranslateSegment(segment, model, segments))
+                {
+                    return null;
+                }
+            }
+
+            return segments.Count > 0 ? new ODataPath(segments) : null;
+        }
+
+        private static bool TryTranslateSegment(ODataSegmentTemplate segment, IEdmModel model, List<ODataSegment> segments)
+        {
+            switch (segment)
+            {
+                case EntitySetSegmentTemplate entitySet:
+                    segments.Add(new ODataNavigationSourceSegment(entitySet.Segment.EntitySet));
+                    return true;
+
+                case SingletonSegmentTemplate singleton:
+                    segments.Add(new ODataNavigationSourceSegment(singleton.Singleton));
+                    return true;
+
+                case KeySegmentTemplate key:
+                    segments.Add(new ODataKeySegment(key.EntityType, key.KeyMappings));
+                    return true;
+
+                case CastSegmentTemplate cast when cast.ExpectedType is IEdmEntityType entityType:
+                    segments.Add(new ODataTypeCastSegment(entityType, model));
+                    return true;
+
+                case NavigationSegmentTemplate navigation:
+                    segments.Add(new ODataNavigationPropertySegment(navigation.Segment.NavigationProperty));
+                    return true;
+
+                case NavigationLinkSegmentTemplate navLink:
+                    segments.Add(new ODataNavigationPropertySegment(navLink.NavigationProperty));
+                    if (navLink.Key != null)
+                    {
+                        segments.Add(new ODataKeySegment(navLink.Key.EntityType, navLink.Key.KeyMappings));
+                    }
+
+                    segments.Add(ODataRefSegment.Instance);
+                    return true;
+
+                case FunctionSegmentTemplate function:
+                    segments.Add(function.ParameterMappings is { Count: > 0 }
+                        ? new ODataOperationSegment(function.Function, function.ParameterMappings)
+                        : new ODataOperationSegment(function.Function));
+                    return true;
+
+                case ActionSegmentTemplate action:
+                    segments.Add(new ODataOperationSegment(action.Action));
+                    return true;
+
+                case FunctionImportSegmentTemplate funcImport:
+                    segments.Add(funcImport.ParameterMappings is { Count: > 0 }
+                        ? new ODataOperationImportSegment(funcImport.FunctionImport, funcImport.ParameterMappings)
+                        : new ODataOperationImportSegment(funcImport.FunctionImport));
+                    return true;
+
+                case ActionImportSegmentTemplate actionImport:
+                    segments.Add(new ODataOperationImportSegment(actionImport.ActionImport));
+                    return true;
+
+                case PropertySegmentTemplate property when property.Property.Type.IsComplex():
+                    segments.Add(new ODataComplexPropertySegment(property.Property));
+                    return true;
+
+                case PropertySegmentTemplate property when property.Property.Type.IsStream():
+                    segments.Add(new ODataStreamPropertySegment(property.Property.Name));
+                    return true;
+
+                case ValueSegmentTemplate when segments.Count > 0 && segments[^1].EntityType is { HasStream: true }:
+                    segments.Add(new ODataStreamContentSegment());
+                    return true;
+
+                case CountSegmentTemplate:
+                    segments.Add(new ODataDollarCountSegment());
+                    return true;
+
+                case MetadataSegmentTemplate:
+                    segments.Add(new ODataMetadataSegment());
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        private sealed record CachedPathsSnapshot(IEdmModel Model, IChangeToken ChangeToken, IReadOnlyList<ODataPath> Paths);
     }
 }

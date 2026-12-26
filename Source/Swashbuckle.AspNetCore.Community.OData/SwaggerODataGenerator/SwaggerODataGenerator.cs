@@ -4,8 +4,11 @@ using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
+using Microsoft.OData.Edm;
 using Microsoft.OpenApi;
 using Microsoft.OpenApi.OData;
+using Swashbuckle.AspNetCore.Community.OData.ODataRouting;
+using Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator;
 using Swashbuckle.AspNetCore.Swagger;
 
 namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
@@ -41,7 +44,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
                 );
             }
 
-            if (!this.options.EdmModels.TryGetValue(info.OdataRoute, out var edmModel))
+            if (!this.TryResolveEdmModel(info.OdataRoute, out var edmModel))
             {
                 throw new UnknownODataEdm(
                     info.OdataRoute,
@@ -49,9 +52,24 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
                 );
             }
 
-            var document = edmModel.ConvertToOpenApi();
-            document.Info = info.ApiInfo;
-            document.Servers = [new() { Url = $"/{info.OdataRoute}" }];
+            var convertSettings = new OpenApiConvertSettings
+            {
+                ServiceRoot = ODataServerUrlBuilder.BuildServiceRoot(host, basePath, info.OdataRoute),
+                PathProvider = SafeODataPathProvider.Wrap(provider: null)
+            };
+
+            this.options.ConfigureOpenApiConvertSettings?.Invoke(convertSettings);
+            convertSettings.PathProvider = SafeODataPathProvider.Wrap(convertSettings.PathProvider);
+
+            var document = edmModel.ConvertToOpenApi(convertSettings);
+            document.Info = info.ApiInfo != null ? new OpenApiInfo(info.ApiInfo) : new OpenApiInfo();
+            document.Servers =
+            [
+                new OpenApiServer
+                {
+                    Url = ODataServerUrlBuilder.BuildServerUrl(host, basePath, info.OdataRoute)
+                }
+            ];
 
             return document;
         }
@@ -62,6 +80,28 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
             string? host = null,
             string? basePath = null
         ) => Task.FromResult(this.GetSwagger(documentName, host, basePath));
+
+        private bool TryResolveEdmModel(string odataRoute, out IEdmModel edmModel)
+        {
+            if (this.options.EdmModels.TryGetValue(odataRoute, out var directModel))
+            {
+                edmModel = directModel;
+                return true;
+            }
+
+            var normalizedRoute = ODataEndpointPathProvider.NormalizePrefix(odataRoute);
+            foreach (var entry in this.options.EdmModels)
+            {
+                if (string.Equals(ODataEndpointPathProvider.NormalizePrefix(entry.Key), normalizedRoute, StringComparison.OrdinalIgnoreCase))
+                {
+                    edmModel = entry.Value;
+                    return true;
+                }
+            }
+
+            edmModel = null!;
+            return false;
+        }
 
         private sealed class UnknownODataEdm(
             string documentName,

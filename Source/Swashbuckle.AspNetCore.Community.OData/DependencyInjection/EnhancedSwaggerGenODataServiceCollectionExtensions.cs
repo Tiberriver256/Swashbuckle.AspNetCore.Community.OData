@@ -35,7 +35,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
             this IServiceCollection services,
             Action<SwaggerGenODataOptions>? setupAction = null)
         {
-            // Register options
             services.AddOptions<SwaggerGenODataOptions>();
 
             if (setupAction != null)
@@ -43,24 +42,21 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
                 services.Configure(setupAction);
             }
 
-            // Register the options configuration
             services.AddTransient<
                 IConfigureOptions<SwaggerODataGeneratorOptions>,
                 ConfigureSwaggerODataGeneratorOptions
             >();
 
-            // Register the enhanced generator as the active ISwaggerProvider.
+            services.TryAddSingleton<ODataSwaggerDocumentCache>();
+
             EnsureEnhancedSwaggerProvider(services);
 
-            // Register transient access to options
             services.TryAddTransient(s =>
                 s.GetRequiredService<IOptions<SwaggerODataGeneratorOptions>>().Value
             );
 
-            // Ensure EndpointDataSource is available
             services.TryAddSingleton<EndpointDataSource>(sp =>
             {
-                // Get the endpoint data source from the routing services
                 var compositeDataSource = sp.GetService<CompositeEndpointDataSource>();
                 return compositeDataSource ?? new CompositeEndpointDataSource([]);
             });
@@ -82,16 +78,12 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
         {
             var resolvedQueryOptionsSettings = queryOptionsSettings ?? new ODataQueryOptionsSettings();
 
-            // Add the enhanced OData Swagger generator
             services.AddEnhancedSwaggerGenOData(odataSetupAction);
 
-            // Wire query option settings into the OData generator options.
             services.Configure<SwaggerGenODataOptions>(options => options.SwaggerGeneratorODataOptions.QueryOptionsSettings = resolvedQueryOptionsSettings);
 
-            // Add OData query options document filter through SwaggerGen
             services.AddSwaggerGen(swaggerOptions => swaggerOptions.DocumentFilter<ODataQueryOptionsDocumentFilter>(resolvedQueryOptionsSettings));
 
-            // AddSwaggerGen may register a different ISwaggerProvider; force enhanced provider.
             EnsureEnhancedSwaggerProvider(services);
 
             return services;
@@ -109,10 +101,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
         {
             services.AddSwaggerGen(options =>
             {
-                // Add OData query options document filter
                 options.DocumentFilter<ODataQueryOptionsDocumentFilter>();
-
-                // Add any custom configuration
                 configureSwaggerGen?.Invoke(options);
             });
 
@@ -132,7 +121,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
             var options = new ODataSwaggerGenOptions();
             configureOptions?.Invoke(options);
 
-            // Add enhanced OData Swagger generator
             services.AddEnhancedSwaggerGenOData(opt =>
             {
                 foreach (var doc in options.SwaggerDocs)
@@ -143,17 +131,12 @@ namespace Swashbuckle.AspNetCore.Community.OData.DependencyInjection
 
             services.Configure<SwaggerGenODataOptions>(swaggerOptions => swaggerOptions.SwaggerGeneratorODataOptions.QueryOptionsSettings = options.QueryOptionsSettings);
 
-            // Add SwaggerGen with OData filters
             services.AddSwaggerGen(swaggerOptions =>
             {
-                // Add OData query options
                 swaggerOptions.DocumentFilter<ODataQueryOptionsDocumentFilter>(options.QueryOptionsSettings);
-
-                // Apply any additional configuration
                 options.ConfigureSwaggerGen?.Invoke(swaggerOptions);
             });
 
-            // AddSwaggerGen may register a different ISwaggerProvider; force enhanced provider.
             EnsureEnhancedSwaggerProvider(services);
 
             return services;

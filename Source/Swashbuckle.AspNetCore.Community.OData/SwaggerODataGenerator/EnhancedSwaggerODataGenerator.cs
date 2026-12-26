@@ -12,17 +12,22 @@ using System.Linq;
 using System.Net.Http;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.ApiExplorer;
+using Microsoft.AspNetCore.OData.Routing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Microsoft.OData.Edm;
 using Microsoft.OpenApi;
 using Microsoft.OpenApi.OData;
+using Microsoft.OpenApi.OData.Edm;
 using Swashbuckle.AspNetCore.Community.OData.DependencyInjection;
 using Swashbuckle.AspNetCore.Community.OData.ODataRouting;
 using Swashbuckle.AspNetCore.Community.OData.OpenApi;
 using Swashbuckle.AspNetCore.Swagger;
+using Swashbuckle.AspNetCore.SwaggerGen;
 
 namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
 {
@@ -35,6 +40,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
         private readonly SwaggerODataGeneratorOptions generatorOptions;
         private readonly ODataQueryOptionsSettings queryOptionsSettings;
         private readonly IServiceProvider serviceProvider;
+        private readonly ODataSwaggerDocumentCache documentCache;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="EnhancedSwaggerODataGenerator"/> class.
@@ -48,6 +54,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             this.generatorOptions = options?.Value ?? new SwaggerODataGeneratorOptions();
             this.queryOptionsSettings = this.generatorOptions.QueryOptionsSettings ?? new ODataQueryOptionsSettings();
             this.serviceProvider = serviceProvider ?? throw new ArgumentNullException(nameof(serviceProvider));
+            this.documentCache = this.serviceProvider.GetService<ODataSwaggerDocumentCache>() ?? new ODataSwaggerDocumentCache();
         }
 
         /// <inheritdoc/>
@@ -55,59 +62,150 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
         {
             if (!this.generatorOptions.SwaggerDocs.TryGetValue(documentName, out var docInfo))
             {
-                throw new UnknownSwaggerDocument(
-                    documentName,
-                    this.generatorOptions.SwaggerDocs.Select(d => d.Key)
-                );
+                if (this.TryCreateFallbackSwaggerGenerator(documentName, out var fallbackGenerator))
+                {
+                    return fallbackGenerator.GetSwagger(documentName, host, basePath);
+                }
+
+                throw new UnknownSwaggerDocument(documentName, this.GetKnownDocumentNames());
             }
 
             var (odataRoute, apiInfo) = docInfo;
-
-            if (!this.generatorOptions.EdmModels.TryGetValue(odataRoute, out var edmModel))
+            if (!this.TryResolveEdmModel(odataRoute, out var edmModel))
             {
-                throw new UnknownODataEdm(
-                    odataRoute,
-                    this.generatorOptions.EdmModels.Select(d => d.Key)
-                );
+                throw new UnknownODataEdm(odataRoute, this.generatorOptions.EdmModels.Select(d => d.Key));
             }
 
-            // Get endpoint data source if available
             var endpointDataSource = this.serviceProvider.GetService<EndpointDataSource>();
+            var swaggerGenOptions = this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            var normalizedRoute = ODataEndpointPathProvider.NormalizePrefix(odataRoute);
 
-            // Create the OpenAPI document using endpoint-aware path provider
-            var document = this.CreateOpenApiDocument(edmModel, odataRoute, apiInfo, endpointDataSource, host, basePath);
+            if (!this.generatorOptions.EnableDocumentCaching)
+            {
+                return this.BuildOpenApiDocument(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, host, basePath);
+            }
+
+            var cacheKey = ODataSwaggerDocumentCache.CreateKey(documentName, host, basePath, normalizedRoute);
+            var fingerprint = ODataSwaggerDocumentCache.ComputeOptionsFingerprint(
+                this.generatorOptions,
+                this.queryOptionsSettings,
+                apiInfo,
+                swaggerGenOptions?.DocumentFilters,
+                documentAsyncFilters: null);
+
+            return this.documentCache.GetOrCreate(
+                cacheKey,
+                edmModel,
+                endpointDataSource,
+                fingerprint,
+                () => this.BuildOpenApiDocument(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, host, basePath));
+        }
+
+        /// <inheritdoc/>
+        public async Task<OpenApiDocument> GetSwaggerAsync(string documentName, string? host = null, string? basePath = null)
+        {
+            if (!this.generatorOptions.SwaggerDocs.TryGetValue(documentName, out var docInfo))
+            {
+                if (this.TryCreateFallbackSwaggerGenerator(documentName, out var fallbackGenerator))
+                {
+                    return await fallbackGenerator.GetSwaggerAsync(documentName, host, basePath).ConfigureAwait(false);
+                }
+
+                throw new UnknownSwaggerDocument(documentName, this.GetKnownDocumentNames());
+            }
+
+            var swaggerGenOptions = this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            if (swaggerGenOptions == null || swaggerGenOptions.DocumentAsyncFilters.Count == 0)
+            {
+                return this.GetSwagger(documentName, host, basePath);
+            }
+
+            var (odataRoute, apiInfo) = docInfo;
+            if (!this.TryResolveEdmModel(odataRoute, out var edmModel))
+            {
+                throw new UnknownODataEdm(odataRoute, this.generatorOptions.EdmModels.Select(d => d.Key));
+            }
+
+            var endpointDataSource = this.serviceProvider.GetService<EndpointDataSource>();
+            var normalizedRoute = ODataEndpointPathProvider.NormalizePrefix(odataRoute);
+
+            if (!this.generatorOptions.EnableDocumentCaching)
+            {
+                return await this.BuildOpenApiDocumentAsync(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, host, basePath).ConfigureAwait(false);
+            }
+
+            var cacheKey = ODataSwaggerDocumentCache.CreateKey(documentName, host, basePath, normalizedRoute);
+            var fingerprint = ODataSwaggerDocumentCache.ComputeOptionsFingerprint(
+                this.generatorOptions,
+                this.queryOptionsSettings,
+                apiInfo,
+                swaggerGenOptions.DocumentFilters,
+                swaggerGenOptions.DocumentAsyncFilters);
+
+            return await this.documentCache.GetOrCreateAsync(
+                cacheKey,
+                edmModel,
+                endpointDataSource,
+                fingerprint,
+                () => this.BuildOpenApiDocumentAsync(documentName, edmModel, normalizedRoute, apiInfo, endpointDataSource, swaggerGenOptions, host, basePath)).ConfigureAwait(false);
+        }
+
+        private OpenApiDocument BuildOpenApiDocument(
+            string documentName,
+            IEdmModel model,
+            string normalizedRoutePrefix,
+            OpenApiInfo info,
+            EndpointDataSource? endpointDataSource,
+            SwaggerGeneratorOptions? swaggerGenOptions,
+            string? host,
+            string? basePath)
+        {
+            var document = this.CreateBaseOpenApiDocument(model, normalizedRoutePrefix, info, endpointDataSource, host, basePath);
+            this.ApplyDocumentFilters(document, documentName, swaggerGenOptions);
+            return document;
+        }
+
+        private async Task<OpenApiDocument> BuildOpenApiDocumentAsync(
+            string documentName,
+            IEdmModel model,
+            string normalizedRoutePrefix,
+            OpenApiInfo info,
+            EndpointDataSource? endpointDataSource,
+            SwaggerGeneratorOptions swaggerGenOptions,
+            string? host,
+            string? basePath)
+        {
+            var document = this.CreateBaseOpenApiDocument(model, normalizedRoutePrefix, info, endpointDataSource, host, basePath);
+            var filterContext = this.CreateDocumentFilterContext(documentName);
+
+            ApplySyncDocumentFilters(document, swaggerGenOptions, filterContext);
+
+            foreach (var asyncFilter in swaggerGenOptions.DocumentAsyncFilters)
+            {
+                await asyncFilter.ApplyAsync(document, filterContext, default).ConfigureAwait(false);
+            }
 
             return document;
         }
 
-        /// <inheritdoc/>
-        public Task<OpenApiDocument> GetSwaggerAsync(string documentName, string? host = null, string? basePath = null)
-            => Task.FromResult(this.GetSwagger(documentName, host, basePath));
-
-        /// <summary>
-        /// Creates an OpenAPI document from the EDM model with endpoint routing data.
-        /// </summary>
-        private OpenApiDocument CreateOpenApiDocument(
+        private OpenApiDocument CreateBaseOpenApiDocument(
             IEdmModel model,
-            string routePrefix,
+            string normalizedRoutePrefix,
             OpenApiInfo info,
             EndpointDataSource? endpointDataSource,
             string? host,
             string? basePath)
         {
-            // Build service root URI
-            var serviceRoot = BuildServiceRoot(host, basePath, routePrefix);
+            var serviceRoot = ODataServerUrlBuilder.BuildServiceRoot(host, basePath, normalizedRoutePrefix);
 
-            // Create path provider with endpoint data
-            Microsoft.OpenApi.OData.Edm.IODataPathProvider? pathProvider = endpointDataSource != null
-                ? new ODataEndpointPathProvider(model, endpointDataSource, routePrefix)
+            IODataPathProvider? innerPathProvider = endpointDataSource != null
+                ? this.documentCache.GetOrCreatePathProvider(model, endpointDataSource, normalizedRoutePrefix)
                 : null;
 
-            // Configure conversion settings
             var settings = new OpenApiConvertSettings
             {
                 ServiceRoot = serviceRoot,
-                PathProvider = pathProvider,
+                PathProvider = SafeODataPathProvider.Wrap(innerPathProvider),
                 EnableKeyAsSegment = false,
                 EnableUnqualifiedCall = false,
                 EnableOperationId = true,
@@ -123,85 +221,152 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 UseSuccessStatusCodeRange = false
             };
 
-            // Generate base document from EDM model
+            this.generatorOptions.ConfigureOpenApiConvertSettings?.Invoke(settings);
+            settings.PathProvider = SafeODataPathProvider.Wrap(settings.PathProvider);
+
             var document = model.ConvertToOpenApi(settings);
 
-            // Set API info
-            document.Info = info;
+            // Clone OpenApiInfo so document filters mutating swaggerDoc.Info cannot corrupt generator options or cache keys.
+            document.Info = info != null ? new OpenApiInfo(info) : new OpenApiInfo();
             document.Servers =
             [
-                new OpenApiServer { Url = $"/{routePrefix}" }
+                new OpenApiServer
+                {
+                    Url = ODataServerUrlBuilder.BuildServerUrl(host, basePath, normalizedRoutePrefix)
+                }
             ];
 
-            // Enhance with endpoint-specific metadata if we have endpoint data
             if (endpointDataSource != null)
             {
-                EnhanceDocumentWithEndpointMetadata(document, endpointDataSource, routePrefix);
+                EnhanceDocumentWithEndpointMetadata(document, endpointDataSource, normalizedRoutePrefix);
             }
 
-            // Add OData query options to collection endpoints
-            this.AddODataQueryOptions(document);
+            ODataQueryOptionsApplier.Apply(document, this.queryOptionsSettings, model);
 
-            // Add property access, value, and reference paths
-            AddMissingODataPaths(document, model);
+            if (this.generatorOptions.GenerateAdditionalODataPaths)
+            {
+                AddMissingODataPaths(document, model);
+            }
 
             return document;
         }
 
-        /// <summary>
-        /// Builds the service root URI.
-        /// </summary>
-        private static Uri BuildServiceRoot(string? host, string? basePath, string routePrefix)
+        private void ApplyDocumentFilters(
+            OpenApiDocument document,
+            string documentName,
+            SwaggerGeneratorOptions? swaggerGenOptions)
         {
-            var scheme = "https";
-            var hostName = "localhost";
-            var port = -1;
-
-            if (!string.IsNullOrWhiteSpace(host))
+            if (swaggerGenOptions == null || swaggerGenOptions.DocumentFilters.Count == 0)
             {
-                if (Uri.TryCreate(host, UriKind.Absolute, out var absoluteHost))
-                {
-                    scheme = absoluteHost.Scheme;
-                    hostName = absoluteHost.Host;
-                    port = absoluteHost.IsDefaultPort ? -1 : absoluteHost.Port;
-                }
-                else if (Uri.TryCreate($"https://{host}", UriKind.Absolute, out var hostWithDefaultScheme))
-                {
-                    hostName = hostWithDefaultScheme.Host;
-                    port = hostWithDefaultScheme.IsDefaultPort ? -1 : hostWithDefaultScheme.Port;
-                }
+                return;
             }
 
-            var pathParts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(basePath))
-            {
-                pathParts.Add(basePath.Trim('/'));
-            }
-
-            if (!string.IsNullOrWhiteSpace(routePrefix))
-            {
-                pathParts.Add(routePrefix.Trim('/'));
-            }
-
-            var combinedPath = pathParts.Count == 0
-                ? "/"
-                : "/" + string.Join("/", pathParts);
-
-            return new UriBuilder(scheme, hostName, port)
-            {
-                Path = combinedPath
-            }.Uri;
+            var filterContext = this.CreateDocumentFilterContext(documentName);
+            ApplySyncDocumentFilters(document, swaggerGenOptions, filterContext);
         }
 
-        /// <summary>
-        /// Enhances the document with metadata from actual endpoints.
-        /// </summary>
-        private static void EnhanceDocumentWithEndpointMetadata(OpenApiDocument document, EndpointDataSource endpointDataSource, string routePrefix)
+        private static void ApplySyncDocumentFilters(
+            OpenApiDocument document,
+            SwaggerGeneratorOptions swaggerGenOptions,
+            DocumentFilterContext filterContext)
         {
+            foreach (var filter in swaggerGenOptions.DocumentFilters)
+            {
+                if (filter is ODataQueryOptionsDocumentFilter)
+                {
+                    continue;
+                }
+
+                filter.Apply(document, filterContext);
+            }
+        }
+
+        private DocumentFilterContext CreateDocumentFilterContext(string documentName)
+        {
+            var apiDescriptionsProvider = this.serviceProvider.GetService<IApiDescriptionGroupCollectionProvider>();
+            var apiDescriptions = apiDescriptionsProvider?.ApiDescriptionGroups.Items
+                .SelectMany(group => group.Items) ?? [];
+            var schemaGenerator = this.serviceProvider.GetService<ISchemaGenerator>();
+            var schemaRepository = new SchemaRepository(documentName);
+            return new DocumentFilterContext(apiDescriptions, schemaGenerator!, schemaRepository);
+        }
+
+        private bool TryCreateFallbackSwaggerGenerator(string documentName, out SwaggerGenerator generator)
+        {
+            var swaggerGenOptions = this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            if (swaggerGenOptions != null && swaggerGenOptions.SwaggerDocs.ContainsKey(documentName))
+            {
+                var apiDescriptionsProvider = this.serviceProvider.GetService<IApiDescriptionGroupCollectionProvider>();
+                var schemaGenerator = this.serviceProvider.GetService<ISchemaGenerator>();
+                if (apiDescriptionsProvider != null && schemaGenerator != null)
+                {
+                    var authSchemeProvider = this.serviceProvider.GetService<IAuthenticationSchemeProvider>();
+                    generator = authSchemeProvider != null
+                        ? new SwaggerGenerator(swaggerGenOptions, apiDescriptionsProvider, schemaGenerator, authSchemeProvider)
+                        : new SwaggerGenerator(swaggerGenOptions, apiDescriptionsProvider, schemaGenerator);
+                    return true;
+                }
+            }
+
+            generator = null!;
+            return false;
+        }
+
+        private IEnumerable<string> GetKnownDocumentNames()
+        {
+            var swaggerGenOptions = this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            if (swaggerGenOptions == null || swaggerGenOptions.SwaggerDocs.Count == 0)
+            {
+                return this.generatorOptions.SwaggerDocs.Keys;
+            }
+
+            return this.generatorOptions.SwaggerDocs.Keys
+                .Concat(swaggerGenOptions.SwaggerDocs.Keys)
+                .Distinct(StringComparer.Ordinal);
+        }
+
+        private bool TryResolveEdmModel(string odataRoute, out IEdmModel edmModel)
+        {
+            if (this.generatorOptions.EdmModels.TryGetValue(odataRoute, out var directModel))
+            {
+                edmModel = directModel;
+                return true;
+            }
+
+            var normalizedRoute = ODataEndpointPathProvider.NormalizePrefix(odataRoute);
+            foreach (var entry in this.generatorOptions.EdmModels)
+            {
+                if (string.Equals(ODataEndpointPathProvider.NormalizePrefix(entry.Key), normalizedRoute, StringComparison.OrdinalIgnoreCase))
+                {
+                    edmModel = entry.Value;
+                    return true;
+                }
+            }
+
+            edmModel = null!;
+            return false;
+        }
+
+        private static void EnhanceDocumentWithEndpointMetadata(
+            OpenApiDocument document,
+            EndpointDataSource endpointDataSource,
+            string normalizedRoutePrefix)
+        {
+            if (document.Paths == null || document.Paths.Count == 0)
+            {
+                return;
+            }
+
             foreach (var endpoint in endpointDataSource.Endpoints)
             {
-                var metadata = endpoint.Metadata.GetMetadata<Microsoft.AspNetCore.OData.Routing.IODataRoutingMetadata>();
-                if (metadata == null || !string.Equals(metadata.Prefix, routePrefix, StringComparison.OrdinalIgnoreCase))
+                var metadata = endpoint.Metadata.GetMetadata<IODataRoutingMetadata>();
+                if (metadata == null)
+                {
+                    continue;
+                }
+
+                var endpointPrefix = ODataEndpointPathProvider.NormalizePrefix(metadata.Prefix);
+                if (!string.Equals(endpointPrefix, normalizedRoutePrefix, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -211,117 +376,69 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                     continue;
                 }
 
-                // Extract path
-                var pathTemplate = ExtractPathTemplate(routeEndpoint.RoutePattern.RawText, routePrefix);
+                var pathTemplate = ExtractPathTemplate(routeEndpoint.RoutePattern.RawText, endpointPrefix);
                 if (string.IsNullOrEmpty(pathTemplate)
                     || !document.Paths.TryGetValue(pathTemplate, out var pathItem)
-                    || pathItem == null)
+                    || pathItem?.Operations is not { } pathOperations)
                 {
                     continue;
                 }
 
-                var pathOperations = pathItem.Operations;
-                if (pathOperations == null)
-                {
-                    continue;
-                }
+                var knownPathParams = ExtractKnownPathParameters(pathItem);
 
-                var operationTypes = GetHttpMethods(endpoint)
-                    .Select(ParseHttpMethod)
-                    .OfType<HttpMethod>();
-
-                foreach (var operationType in operationTypes)
+                foreach (var method in GetHttpMethods(endpoint))
                 {
-                    if (!pathOperations.ContainsKey(operationType))
+                    var operationType = ParseHttpMethod(method);
+                    if (operationType != null && !pathOperations.ContainsKey(operationType))
                     {
-                        // Create missing operation based on HTTP method conventions.
-                        pathOperations[operationType] = CreateDefaultOperation(operationType, pathTemplate);
-                    }
-                }
-
-                // Enhance existing operations with endpoint metadata.
-                foreach (var operation in pathOperations.Values)
-                {
-                    if (operation != null)
-                    {
-                        EnhanceOperationWithMetadata(operation, endpoint);
+                        pathOperations[operationType] = CreateDefaultOperation(operationType, pathTemplate, knownPathParams);
                     }
                 }
             }
         }
 
-        /// <summary>
-        /// Adds OData query options ($filter, $select, etc.) to GET operations on collection endpoints.
-        /// </summary>
-        private void AddODataQueryOptions(OpenApiDocument document)
-        {
-            foreach (var path in document.Paths)
-            {
-                if (path.Value?.Operations is not { } operations)
-                {
-                    continue;
-                }
-
-                // Only add to collection endpoints (not single entity by key).
-                if (IsCollectionEndpoint(path.Key)
-                    && operations.TryGetValue(HttpMethod.Get, out var getOperation)
-                    && getOperation != null)
-                {
-                    this.AddQueryParametersToOperation(getOperation);
-                }
-            }
-        }
-
-        /// <summary>
-        /// Adds missing OData paths like property access, $value, $ref.
-        /// </summary>
         private static void AddMissingODataPaths(OpenApiDocument document, IEdmModel model)
         {
-            // Get all entity sets and singletons
-            var entitySets = model.EntityContainer?.EntitySets() ?? [];
-            var singletons = model.EntityContainer?.Singletons() ?? [];
+            if (document.Paths == null || model.EntityContainer == null)
+            {
+                return;
+            }
 
-            var pathsToAdd = new Dictionary<string, OpenApiPathItem>();
+            var usedOperationIds = CollectExistingOperationIds(document);
+            var pathsToAdd = new Dictionary<string, OpenApiPathItem>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var entitySet in entitySets)
+            foreach (var entitySet in model.EntityContainer.EntitySets())
             {
                 var entityType = entitySet.EntityType;
-
-                // Add paths for each entity (key access)
-                var entityByKeyPath = $"/{entitySet.Name}({{key}})";
-
-                if (document.Paths.ContainsKey(entityByKeyPath))
+                foreach (var (matchedPath, matchedPathItem) in FindEntityByKeyPaths(document, entitySet.Name))
                 {
-                    // Add property access paths
-                    AddPropertyAccessPaths(pathsToAdd, entityType, entityByKeyPath);
-
-                    // Add $value path
-                    AddValuePath(pathsToAdd, entityByKeyPath);
-
-                    // Add $ref path for navigation properties
-                    AddNavigationReferencePaths(pathsToAdd, entityType, entityByKeyPath);
+                    AddEntitySupplementalPaths(
+                        pathsToAdd,
+                        document,
+                        entitySet.Name,
+                        entityType,
+                        matchedPath,
+                        matchedPathItem,
+                        usedOperationIds);
                 }
             }
 
-            foreach (var singleton in singletons)
+            foreach (var singleton in model.EntityContainer.Singletons())
             {
-                var entityType = singleton.EntityType;
                 var singletonPath = $"/{singleton.Name}";
-
-                if (document.Paths.ContainsKey(singletonPath))
+                if (document.Paths.TryGetValue(singletonPath, out var singletonPathItem) && singletonPathItem != null)
                 {
-                    // Add property access paths for singleton
-                    AddPropertyAccessPaths(pathsToAdd, entityType, singletonPath);
-
-                    // Add $value path
-                    AddValuePath(pathsToAdd, singletonPath);
-
-                    // Add $ref path for navigation properties
-                    AddNavigationReferencePaths(pathsToAdd, entityType, singletonPath);
+                    AddEntitySupplementalPaths(
+                        pathsToAdd,
+                        document,
+                        singleton.Name,
+                        singleton.EntityType,
+                        singletonPath,
+                        singletonPathItem,
+                        usedOperationIds);
                 }
             }
 
-            // Add collected paths to document
             foreach (var kvp in pathsToAdd)
             {
                 if (!document.Paths.ContainsKey(kvp.Key))
@@ -331,180 +448,420 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             }
         }
 
-        /// <summary>
-        /// Adds paths for accessing entity properties directly.
-        /// </summary>
-        private static void AddPropertyAccessPaths(Dictionary<string, OpenApiPathItem> paths, IEdmEntityType entityType, string basePath)
+        private static IEnumerable<(string Path, IOpenApiPathItem PathItem)> FindEntityByKeyPaths(
+            OpenApiDocument document,
+            string entitySetName)
         {
-            foreach (var property in entityType.DeclaredProperties.OfType<IEdmStructuralProperty>())
+            var parenPrefix = $"/{entitySetName}(";
+            var segmentPrefix = $"/{entitySetName}/{{";
+
+            foreach (var kvp in document.Paths)
             {
-                var propertyPath = $"{basePath}/{property.Name}";
-                if (paths.ContainsKey(propertyPath))
+                if (kvp.Value == null)
                 {
                     continue;
                 }
 
-                var pathItem = new OpenApiPathItem();
-                var operations = pathItem.Operations ??= [];
-
-                // GET for property value
-                operations[HttpMethod.Get] = new OpenApiOperation
+                var path = kvp.Key;
+                if (path.StartsWith(parenPrefix, StringComparison.OrdinalIgnoreCase)
+                    && path.EndsWith(')')
+                    && path.IndexOf('/', parenPrefix.Length) < 0)
                 {
-                    Summary = $"Get {property.Name} property value",
-                    OperationId = $"Get{entityType.Name}{property.Name}",
+                    yield return (path, kvp.Value);
+                }
+                else if (path.StartsWith(segmentPrefix, StringComparison.OrdinalIgnoreCase)
+                    && path.EndsWith('}')
+                    && path.IndexOf('/', segmentPrefix.Length) < 0)
+                {
+                    yield return (path, kvp.Value);
+                }
+            }
+        }
+
+        private static void AddEntitySupplementalPaths(
+            Dictionary<string, OpenApiPathItem> paths,
+            OpenApiDocument document,
+            string sourceName,
+            IEdmEntityType entityType,
+            string basePath,
+            IOpenApiPathItem basePathItem,
+            HashSet<string> usedOperationIds)
+        {
+            var knownPathParams = ExtractKnownPathParameters(basePathItem);
+
+            AddPropertyAccessPaths(paths, document, sourceName, entityType, basePath, knownPathParams, usedOperationIds);
+
+            if (entityType.HasStream)
+            {
+                AddEntityValuePath(paths, document, sourceName, basePath, knownPathParams, usedOperationIds);
+            }
+
+            AddNavigationReferencePaths(paths, document, sourceName, entityType, basePath, knownPathParams, usedOperationIds);
+        }
+
+        private static void AddPropertyAccessPaths(
+            Dictionary<string, OpenApiPathItem> paths,
+            OpenApiDocument document,
+            string sourceName,
+            IEdmEntityType entityType,
+            string basePath,
+            IReadOnlyDictionary<string, IOpenApiParameter> knownPathParams,
+            HashSet<string> usedOperationIds)
+        {
+            foreach (var property in entityType.StructuralProperties())
+            {
+                var propertyPath = $"{basePath}/{property.Name}";
+                if (!document.Paths.ContainsKey(propertyPath) && !paths.ContainsKey(propertyPath))
+                {
+                    var getOperation = new OpenApiOperation
+                    {
+                        Summary = $"Get {property.Name} property value",
+                        OperationId = AllocateUniqueOperationId(usedOperationIds, $"Get{sourceName}{property.Name}"),
+                        Responses = new OpenApiResponses
+                        {
+                            ["200"] = new OpenApiResponse
+                            {
+                                Description = "Success",
+                                Content = new Dictionary<string, IOpenApiMediaType>
+                                {
+                                    ["application/json"] = new OpenApiMediaType
+                                    {
+                                        Schema = CreateSchemaForEdmType(property.Type, document, [])
+                                    }
+                                }
+                            }
+                        }
+                    };
+
+                    EnsurePathParameters(getOperation, propertyPath, knownPathParams);
+
+                    var pathItem = new OpenApiPathItem
+                    {
+                        Operations = new Dictionary<HttpMethod, OpenApiOperation>
+                        {
+                            [HttpMethod.Get] = getOperation
+                        }
+                    };
+
+                    paths[propertyPath] = pathItem;
+                }
+
+                // OData $value applies only to primitive, enum, and stream properties (not complex or collection types).
+                if (!property.Type.IsComplex() && !property.Type.IsCollection())
+                {
+                    var valuePath = $"{propertyPath}/$value";
+                    if (!document.Paths.ContainsKey(valuePath) && !paths.ContainsKey(valuePath))
+                    {
+                        var valueOperation = new OpenApiOperation
+                        {
+                            Summary = $"Get raw {property.Name} value",
+                            OperationId = AllocateUniqueOperationId(usedOperationIds, $"Get{sourceName}{property.Name}Value"),
+                            Responses = new OpenApiResponses
+                            {
+                                ["200"] = new OpenApiResponse
+                                {
+                                    Description = "Raw property value",
+                                    Content = new Dictionary<string, IOpenApiMediaType>
+                                    {
+                                        ["text/plain"] = new OpenApiMediaType
+                                        {
+                                            Schema = new OpenApiSchema { Type = JsonSchemaType.String }
+                                        }
+                                    }
+                                }
+                            }
+                        };
+
+                        EnsurePathParameters(valueOperation, valuePath, knownPathParams);
+
+                        var valuePathItem = new OpenApiPathItem
+                        {
+                            Operations = new Dictionary<HttpMethod, OpenApiOperation>
+                            {
+                                [HttpMethod.Get] = valueOperation
+                            }
+                        };
+
+                        paths[valuePath] = valuePathItem;
+                    }
+                }
+            }
+        }
+
+        private static void AddEntityValuePath(
+            Dictionary<string, OpenApiPathItem> paths,
+            OpenApiDocument document,
+            string sourceName,
+            string basePath,
+            IReadOnlyDictionary<string, IOpenApiParameter> knownPathParams,
+            HashSet<string> usedOperationIds)
+        {
+            var valuePath = $"{basePath}/$value";
+            if (document.Paths.ContainsKey(valuePath) || paths.ContainsKey(valuePath))
+            {
+                return;
+            }
+
+            var getOperation = new OpenApiOperation
+            {
+                Summary = $"Get raw {sourceName} media content",
+                OperationId = AllocateUniqueOperationId(usedOperationIds, $"Get{sourceName}Value"),
+                Responses = new OpenApiResponses
+                {
+                    ["200"] = new OpenApiResponse
+                    {
+                        Description = "Raw media entity stream",
+                        Content = new Dictionary<string, IOpenApiMediaType>
+                        {
+                            ["application/octet-stream"] = new OpenApiMediaType
+                            {
+                                Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "binary" }
+                            }
+                        }
+                    }
+                }
+            };
+
+            EnsurePathParameters(getOperation, valuePath, knownPathParams);
+
+            paths[valuePath] = new OpenApiPathItem
+            {
+                Operations = new Dictionary<HttpMethod, OpenApiOperation>
+                {
+                    [HttpMethod.Get] = getOperation
+                }
+            };
+        }
+
+        private static void AddNavigationReferencePaths(
+            Dictionary<string, OpenApiPathItem> paths,
+            OpenApiDocument document,
+            string sourceName,
+            IEdmEntityType entityType,
+            string basePath,
+            IReadOnlyDictionary<string, IOpenApiParameter> knownPathParams,
+            HashSet<string> usedOperationIds)
+        {
+            foreach (var navProperty in entityType.NavigationProperties())
+            {
+                var refPath = $"{basePath}/{navProperty.Name}/$ref";
+                if (document.Paths.ContainsKey(refPath) || paths.ContainsKey(refPath))
+                {
+                    continue;
+                }
+
+                var isCollection = navProperty.TargetMultiplicity() == EdmMultiplicity.Many;
+                var operations = new Dictionary<HttpMethod, OpenApiOperation>();
+
+                var getOp = new OpenApiOperation
+                {
+                    Summary = $"Get {navProperty.Name} reference",
+                    OperationId = AllocateUniqueOperationId(usedOperationIds, $"Get{sourceName}{navProperty.Name}Ref"),
                     Responses = new OpenApiResponses
                     {
                         ["200"] = new OpenApiResponse
                         {
-                            Description = "Success",
+                            Description = "Navigation reference",
                             Content = new Dictionary<string, IOpenApiMediaType>
                             {
                                 ["application/json"] = new OpenApiMediaType
                                 {
-                                    Schema = CreatePropertySchema(property)
+                                    Schema = isCollection
+                                        ? CreateODataIdReferenceCollectionSchema()
+                                        : CreateODataIdReferenceSchema()
                                 }
                             }
                         }
                     }
                 };
+                EnsurePathParameters(getOp, refPath, knownPathParams);
+                operations[HttpMethod.Get] = getOp;
 
-                paths[propertyPath] = pathItem;
-
-                // Add $value path for raw property value
-                var valuePath = $"{propertyPath}/$value";
-                if (!paths.ContainsKey(valuePath))
+                if (isCollection)
                 {
-                    var valuePathItem = new OpenApiPathItem();
-                    var valueOperations = valuePathItem.Operations ??= [];
-                    valueOperations[HttpMethod.Get] = new OpenApiOperation
+                    var postOp = new OpenApiOperation
                     {
-                        Summary = $"Get raw {property.Name} value",
-                        OperationId = $"Get{entityType.Name}{property.Name}Value",
+                        Summary = $"Add {navProperty.Name} reference",
+                        OperationId = AllocateUniqueOperationId(usedOperationIds, $"Create{sourceName}{navProperty.Name}Ref"),
+                        RequestBody = CreateODataIdRequestBody(),
                         Responses = new OpenApiResponses
                         {
-                            ["200"] = new OpenApiResponse
-                            {
-                                Description = "Raw property value"
-                            }
+                            ["204"] = new OpenApiResponse { Description = "Reference added" }
                         }
                     };
-                    paths[valuePath] = valuePathItem;
+                    EnsurePathParameters(postOp, refPath, knownPathParams);
+                    operations[HttpMethod.Post] = postOp;
                 }
-            }
-        }
-
-        /// <summary>
-        /// Adds $value path for raw entity value access.
-        /// </summary>
-        private static void AddValuePath(Dictionary<string, OpenApiPathItem> paths, string basePath)
-        {
-            var valuePath = $"{basePath}/$value";
-            if (paths.ContainsKey(valuePath))
-            {
-                return;
-            }
-
-            var pathItem = new OpenApiPathItem();
-            var operations = pathItem.Operations ??= [];
-            operations[HttpMethod.Get] = new OpenApiOperation
-            {
-                Summary = "Get raw entity value",
-                Responses = new OpenApiResponses
+                else
                 {
-                    ["200"] = new OpenApiResponse { Description = "Raw entity value" }
-                }
-            };
-
-            paths[valuePath] = pathItem;
-        }
-
-        /// <summary>
-        /// Adds $ref paths for navigation properties.
-        /// </summary>
-        private static void AddNavigationReferencePaths(Dictionary<string, OpenApiPathItem> paths, IEdmEntityType entityType, string basePath)
-        {
-            foreach (var navProperty in entityType.DeclaredNavigationProperties())
-            {
-                var refPath = $"{basePath}/{navProperty.Name}/$ref";
-                if (paths.ContainsKey(refPath))
-                {
-                    continue;
-                }
-
-                var pathItem = new OpenApiPathItem();
-                var operations = pathItem.Operations ??= [];
-
-                // GET $ref
-                operations[HttpMethod.Get] = new OpenApiOperation
-                {
-                    Summary = $"Get {navProperty.Name} reference",
-                    Responses = new OpenApiResponses
+                    var putOp = new OpenApiOperation
                     {
-                        ["200"] = new OpenApiResponse
+                        Summary = $"Update {navProperty.Name} reference",
+                        OperationId = AllocateUniqueOperationId(usedOperationIds, $"Update{sourceName}{navProperty.Name}Ref"),
+                        RequestBody = CreateODataIdRequestBody(),
+                        Responses = new OpenApiResponses
                         {
-                            Description = "Navigation reference"
+                            ["204"] = new OpenApiResponse { Description = "Reference updated" }
                         }
-                    }
-                };
+                    };
+                    EnsurePathParameters(putOp, refPath, knownPathParams);
+                    operations[HttpMethod.Put] = putOp;
+                }
 
-                // PUT $ref (update reference)
-                operations[HttpMethod.Put] = new OpenApiOperation
-                {
-                    Summary = $"Update {navProperty.Name} reference",
-                    Responses = new OpenApiResponses
-                    {
-                        ["204"] = new OpenApiResponse { Description = "Reference updated" }
-                    }
-                };
-
-                // DELETE $ref (remove reference)
-                operations[HttpMethod.Delete] = new OpenApiOperation
+                var deleteOp = new OpenApiOperation
                 {
                     Summary = $"Delete {navProperty.Name} reference",
+                    OperationId = AllocateUniqueOperationId(usedOperationIds, $"Delete{sourceName}{navProperty.Name}Ref"),
                     Responses = new OpenApiResponses
                     {
                         ["204"] = new OpenApiResponse { Description = "Reference deleted" }
                     }
                 };
+                EnsurePathParameters(deleteOp, refPath, knownPathParams);
+                if (isCollection)
+                {
+                    var deleteParams = deleteOp.Parameters ??= [];
+                    deleteParams.Add(new OpenApiParameter
+                    {
+                        Name = "$id",
+                        In = ParameterLocation.Query,
+                        Description = "The URI identifying the related entity to remove.",
+                        Required = false,
+                        Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uri" }
+                    });
+                }
 
-                paths[refPath] = pathItem;
+                operations[HttpMethod.Delete] = deleteOp;
+
+                paths[refPath] = new OpenApiPathItem { Operations = operations };
             }
         }
 
-        /// <summary>
-        /// Creates a schema for a property.
-        /// </summary>
-        private static OpenApiSchema CreatePropertySchema(IEdmStructuralProperty property) => CreateSchemaForEdmType(property.Type);
+        private static OpenApiRequestBody CreateODataIdRequestBody() => new()
+        {
+            Required = true,
+            Content = new Dictionary<string, IOpenApiMediaType>
+            {
+                ["application/json"] = new OpenApiMediaType
+                {
+                    Schema = CreateODataIdReferenceSchema()
+                }
+            }
+        };
 
-        /// <summary>
-        /// Creates a schema for an EDM type reference.
-        /// Used for property types and array item schemas.
-        /// </summary>
-        private static OpenApiSchema CreateSchemaForEdmType(IEdmTypeReference edmType)
+        private static OpenApiSchema CreateODataIdReferenceSchema() => new()
+        {
+            Type = JsonSchemaType.Object,
+            Properties = new Dictionary<string, IOpenApiSchema>
+            {
+                ["@odata.id"] = new OpenApiSchema { Type = JsonSchemaType.String, Format = "uri" }
+            },
+            Required = new HashSet<string> { "@odata.id" }
+        };
+
+        private static OpenApiSchema CreateODataIdReferenceCollectionSchema() => new()
+        {
+            Type = JsonSchemaType.Object,
+            Properties = new Dictionary<string, IOpenApiSchema>
+            {
+                ["value"] = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.Array,
+                    Items = CreateODataIdReferenceSchema()
+                }
+            }
+        };
+
+        private static IOpenApiSchema CreateSchemaForEdmType(
+            IEdmTypeReference edmType,
+            OpenApiDocument document,
+            HashSet<IEdmStructuredType> visited)
         {
             if (edmType.IsCollection())
             {
                 var elementType = edmType.AsCollection().ElementType();
+                return new OpenApiSchema
+                {
+                    Type = ApplyNullability(JsonSchemaType.Array, edmType.IsNullable),
+                    Items = CreateSchemaForEdmType(elementType, document, visited)
+                };
+            }
+
+            if (edmType.IsEnum())
+            {
+                var enumType = edmType.AsEnum().EnumDefinition();
+                var enumName = enumType.FullName();
+                if (!edmType.IsNullable
+                    && document.Components?.Schemas != null
+                    && document.Components.Schemas.ContainsKey(enumName))
+                {
+                    return new OpenApiSchemaReference(enumName, document);
+                }
+
+                var enumValues = new List<JsonNode>();
+                foreach (var member in enumType.Members)
+                {
+                    var node = JsonValue.Create(member.Name);
+                    if (node != null)
+                    {
+                        enumValues.Add(node);
+                    }
+                }
 
                 return new OpenApiSchema
                 {
-                    Type = JsonSchemaType.Array,
-                    Items = CreateSchemaForEdmType(elementType)
+                    Type = ApplyNullability(JsonSchemaType.String, edmType.IsNullable),
+                    Enum = enumValues
                 };
+            }
+
+            if (edmType.IsComplex())
+            {
+                var complexType = edmType.AsComplex().ComplexDefinition();
+                var complexName = complexType.FullName();
+                if (!edmType.IsNullable
+                    && document.Components?.Schemas != null
+                    && document.Components.Schemas.ContainsKey(complexName))
+                {
+                    return new OpenApiSchemaReference(complexName, document);
+                }
+
+                var schema = new OpenApiSchema
+                {
+                    Type = ApplyNullability(JsonSchemaType.Object, edmType.IsNullable)
+                };
+
+                if (visited.Add(complexType))
+                {
+                    var props = new Dictionary<string, IOpenApiSchema>();
+                    foreach (var prop in complexType.StructuralProperties())
+                    {
+                        props[prop.Name] = CreateSchemaForEdmType(prop.Type, document, visited);
+                    }
+
+                    if (props.Count > 0)
+                    {
+                        schema.Properties = props;
+                    }
+
+                    visited.Remove(complexType);
+                }
+
+                return schema;
             }
 
             return new OpenApiSchema
             {
-                Type = ConvertEdmTypeToOpenApiType(edmType),
+                Type = ApplyNullability(ConvertEdmTypeToOpenApiType(edmType), edmType.IsNullable),
                 Format = ConvertEdmTypeToOpenApiFormat(edmType)
             };
         }
 
+        private static JsonSchemaType ApplyNullability(JsonSchemaType baseType, bool isNullable) =>
+            isNullable ? baseType | JsonSchemaType.Null : baseType;
+
 #pragma warning disable IDE0072
 
-        /// <summary>
-        /// Converts EDM type to OpenAPI type.
-        /// </summary>
         private static JsonSchemaType ConvertEdmTypeToOpenApiType(IEdmTypeReference edmType)
         {
             if (edmType.IsCollection())
@@ -530,13 +887,11 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 EdmPrimitiveTypeKind.Duration => JsonSchemaType.String,
                 EdmPrimitiveTypeKind.Guid => JsonSchemaType.String,
                 EdmPrimitiveTypeKind.Binary => JsonSchemaType.String,
+                EdmPrimitiveTypeKind.Stream => JsonSchemaType.String,
                 _ => JsonSchemaType.Object
             };
         }
 
-        /// <summary>
-        /// Converts EDM type to OpenAPI format.
-        /// </summary>
         private static string? ConvertEdmTypeToOpenApiFormat(IEdmTypeReference edmType)
         {
             if (edmType.IsCollection())
@@ -560,125 +915,182 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 EdmPrimitiveTypeKind.Duration => "duration",
                 EdmPrimitiveTypeKind.Guid => "uuid",
                 EdmPrimitiveTypeKind.Binary => "base64",
+                EdmPrimitiveTypeKind.Stream => "binary",
                 _ => null
             };
         }
 
 #pragma warning restore IDE0072
 
-        /// <summary>
-        /// Checks if a path is a collection endpoint.
-        /// </summary>
-        private static bool IsCollectionEndpoint(string path)
+        private static Dictionary<string, IOpenApiParameter> ExtractKnownPathParameters(IOpenApiPathItem pathItem)
         {
-            // Not a collection if it has a key segment or ends with a key pattern
-            if (path.Contains('(') && path.Contains(')'))
+            var known = new Dictionary<string, IOpenApiParameter>(StringComparer.Ordinal);
+
+            if (pathItem.Parameters != null)
             {
-                return false;
+                foreach (var param in pathItem.Parameters)
+                {
+                    if (param.In == ParameterLocation.Path && !string.IsNullOrEmpty(param.Name))
+                    {
+                        known[param.Name] = param;
+                    }
+                }
             }
 
-            // Not a collection if it's a property, $value, $ref, $count
-            if (path.Contains('/')
-                && (path.EndsWith("/$value", StringComparison.Ordinal)
-                    || path.EndsWith("/$ref", StringComparison.Ordinal)
-                    || path.EndsWith("/$count", StringComparison.Ordinal)))
+            if (pathItem.Operations != null)
             {
-                return false;
+                foreach (var op in pathItem.Operations.Values)
+                {
+                    if (op?.Parameters == null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var param in op.Parameters)
+                    {
+                        if (param.In == ParameterLocation.Path && !string.IsNullOrEmpty(param.Name) && !known.ContainsKey(param.Name))
+                        {
+                            known[param.Name] = param;
+                        }
+                    }
+                }
             }
 
-            return true;
+            return known;
         }
 
-        /// <summary>
-        /// Adds query parameters to an operation.
-        /// </summary>
-        private void AddQueryParametersToOperation(OpenApiOperation operation)
+        private static void EnsurePathParameters(
+            OpenApiOperation operation,
+            string pathTemplate,
+            IReadOnlyDictionary<string, IOpenApiParameter>? knownPathParams)
         {
+            var templateNames = ExtractTemplateParameterNames(pathTemplate);
+            if (templateNames.Count == 0)
+            {
+                return;
+            }
+
             var operationParameters = operation.Parameters ??= [];
-
-            var queryParameters = new List<OpenApiParameter>();
-
-            if (this.queryOptionsSettings.EnableFilter)
+            var existingNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var existing in operationParameters)
             {
-                queryParameters.Add(CreateQueryParameter("$filter", "Filter results using OData filter expressions", JsonSchemaType.String, this.queryOptionsSettings.FilterExample));
+                if (existing.In == ParameterLocation.Path && !string.IsNullOrEmpty(existing.Name))
+                {
+                    existingNames.Add(existing.Name);
+                }
             }
 
-            if (this.queryOptionsSettings.EnableSelect)
+            foreach (var paramName in templateNames)
             {
-                queryParameters.Add(CreateQueryParameter("$select", "Select specific properties", JsonSchemaType.String, this.queryOptionsSettings.SelectExample));
-            }
+                if (existingNames.Contains(paramName))
+                {
+                    continue;
+                }
 
-            if (this.queryOptionsSettings.EnableExpand)
-            {
-                queryParameters.Add(CreateQueryParameter("$expand", "Expand related entities", JsonSchemaType.String, this.queryOptionsSettings.ExpandExample));
-            }
+                IOpenApiSchema schema = new OpenApiSchema { Type = JsonSchemaType.String };
+                string? description = null;
 
-            if (this.queryOptionsSettings.EnableOrderBy)
-            {
-                queryParameters.Add(CreateQueryParameter("$orderby", "Order results by properties", JsonSchemaType.String, this.queryOptionsSettings.OrderByExample));
-            }
+                if (knownPathParams != null && knownPathParams.TryGetValue(paramName, out var known))
+                {
+                    if (known.Schema != null)
+                    {
+                        schema = known.Schema;
+                    }
 
-            if (this.queryOptionsSettings.EnableTop)
-            {
-                queryParameters.Add(CreateQueryParameter("$top", "Limit number of results", JsonSchemaType.Integer, null, "int32", this.queryOptionsSettings.DefaultTop, this.queryOptionsSettings.MaxTop));
-            }
+                    description = known.Description;
+                }
 
-            if (this.queryOptionsSettings.EnableSkip)
-            {
-                queryParameters.Add(CreateQueryParameter("$skip", "Skip first N results", JsonSchemaType.Integer, null, "int32", 0));
-            }
+                operationParameters.Add(new OpenApiParameter
+                {
+                    Name = paramName,
+                    In = ParameterLocation.Path,
+                    Description = description ?? $"The {paramName} key parameter.",
+                    Required = true,
+                    Schema = schema
+                });
 
-            if (this.queryOptionsSettings.EnableCount)
-            {
-                queryParameters.Add(CreateQueryParameter("$count", "Include total count", JsonSchemaType.Boolean, null));
-            }
-
-            if (this.queryOptionsSettings.EnableSearch)
-            {
-                queryParameters.Add(CreateQueryParameter("$search", "Free-text search", JsonSchemaType.String, null));
-            }
-
-            foreach (var parameter in queryParameters.Where(param => !operationParameters.Any(existing => existing.Name == param.Name)))
-            {
-                operationParameters.Add(parameter);
+                existingNames.Add(paramName);
             }
         }
 
-        /// <summary>
-        /// Creates a query parameter.
-        /// </summary>
-        private static OpenApiParameter CreateQueryParameter(string name, string description, JsonSchemaType type, string? example, string? format = null, object? defaultValue = null, decimal? maximum = null)
+        private static List<string> ExtractTemplateParameterNames(string pathTemplate)
         {
-            var schema = new OpenApiSchema
-            {
-                Type = type,
-                Format = format,
-                Maximum = maximum?.ToString(CultureInfo.InvariantCulture)
-            };
+            var names = new List<string>();
+            var index = 0;
 
-            if (defaultValue is int intValue)
+            while (index < pathTemplate.Length)
             {
-                schema.Default = JsonValue.Create(intValue);
-            }
-            else if (defaultValue is bool boolValue)
-            {
-                schema.Default = JsonValue.Create(boolValue);
+                var open = pathTemplate.IndexOf('{', index);
+                if (open < 0)
+                {
+                    break;
+                }
+
+                var close = pathTemplate.IndexOf('}', open + 1);
+                if (close < 0)
+                {
+                    break;
+                }
+
+                var paramName = pathTemplate[(open + 1)..close].Trim();
+                if (paramName.Length > 0 && !names.Contains(paramName))
+                {
+                    names.Add(paramName);
+                }
+
+                index = close + 1;
             }
 
-            return new OpenApiParameter
-            {
-                Name = name,
-                In = ParameterLocation.Query,
-                Description = description,
-                Required = false,
-                Schema = schema,
-                Example = example != null ? JsonValue.Create(example) : null
-            };
+            return names;
         }
 
-        /// <summary>
-        /// Extracts path template.
-        /// </summary>
+        private static HashSet<string> CollectExistingOperationIds(OpenApiDocument document)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            if (document.Paths == null)
+            {
+                return ids;
+            }
+
+            foreach (var pathItem in document.Paths.Values)
+            {
+                if (pathItem?.Operations == null)
+                {
+                    continue;
+                }
+
+                foreach (var operation in pathItem.Operations.Values)
+                {
+                    if (!string.IsNullOrEmpty(operation?.OperationId))
+                    {
+                        ids.Add(operation.OperationId);
+                    }
+                }
+            }
+
+            return ids;
+        }
+
+        private static string AllocateUniqueOperationId(HashSet<string> usedOperationIds, string candidate)
+        {
+            if (usedOperationIds.Add(candidate))
+            {
+                return candidate;
+            }
+
+            var suffix = 2;
+            while (true)
+            {
+                var numbered = $"{candidate}{suffix}";
+                if (usedOperationIds.Add(numbered))
+                {
+                    return numbered;
+                }
+
+                suffix++;
+            }
+        }
+
         private static string? ExtractPathTemplate(string? rawText, string prefix)
         {
             if (string.IsNullOrWhiteSpace(rawText))
@@ -686,64 +1098,15 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 return null;
             }
 
-            return RemovePrefixSegment(rawText, prefix);
+            return ODataEndpointPathProvider.RemovePrefixSegment(rawText, prefix);
         }
 
-        private static string RemovePrefixSegment(string rawText, string prefix)
-        {
-            var normalizedPath = rawText.Trim();
-            if (!normalizedPath.StartsWith('/'))
-            {
-                normalizedPath = "/" + normalizedPath.TrimStart('/');
-            }
-
-            if (string.IsNullOrWhiteSpace(prefix))
-            {
-                return normalizedPath;
-            }
-
-            var normalizedPrefix = prefix.Trim().Trim('/');
-            if (normalizedPrefix.Length == 0)
-            {
-                return normalizedPath;
-            }
-
-            var prefixSegment = "/" + normalizedPrefix;
-            var comparison = StringComparison.OrdinalIgnoreCase;
-
-            if (string.Equals(normalizedPath, prefixSegment, comparison) ||
-                string.Equals(normalizedPath, prefixSegment + "/", comparison))
-            {
-                return "/";
-            }
-
-            var prefixWithTrailingSlash = prefixSegment + "/";
-            if (normalizedPath.StartsWith(prefixWithTrailingSlash, comparison))
-            {
-                var remaining = normalizedPath[prefixWithTrailingSlash.Length..];
-                return "/" + remaining.TrimStart('/');
-            }
-
-            return normalizedPath;
-        }
-
-        /// <summary>
-        /// Gets HTTP methods from endpoint.
-        /// </summary>
         private static IEnumerable<string> GetHttpMethods(Endpoint endpoint)
         {
             var metadata = endpoint.Metadata.GetMetadata<HttpMethodMetadata>();
-            if (metadata != null)
-            {
-                return metadata.HttpMethods;
-            }
-
-            return ["GET"];
+            return metadata != null ? metadata.HttpMethods : ["GET"];
         }
 
-        /// <summary>
-        /// Parses operation type.
-        /// </summary>
         private static HttpMethod? ParseHttpMethod(string method) => method.ToUpperInvariant() switch
         {
             "GET" => HttpMethod.Get,
@@ -756,30 +1119,22 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             _ => null
         };
 
-        /// <summary>
-        /// Creates default operation.
-        /// </summary>
-        private static OpenApiOperation CreateDefaultOperation(HttpMethod operationType, string path) => new()
+        private static OpenApiOperation CreateDefaultOperation(
+            HttpMethod operationType,
+            string path,
+            IReadOnlyDictionary<string, IOpenApiParameter> knownPathParams)
         {
-            Summary = $"{operationType.Method} operation for {path}",
-            Responses = new OpenApiResponses
+            var operation = new OpenApiOperation
             {
-                ["200"] = new OpenApiResponse { Description = "Success" }
-            }
-        };
+                Summary = $"{operationType.Method} operation for {path}",
+                Responses = new OpenApiResponses
+                {
+                    ["200"] = new OpenApiResponse { Description = "Success" }
+                }
+            };
 
-        /// <summary>
-        /// Enhances operation with endpoint metadata.
-        /// </summary>
-        private static void EnhanceOperationWithMetadata(OpenApiOperation operation, Endpoint endpoint)
-        {
-            _ = operation;
-            _ = endpoint;
-            // Could add additional metadata here like:
-            // - XML documentation
-            // - Produces/Consumes
-            // - Authorization
-            // - Custom attributes
+            EnsurePathParameters(operation, path, knownPathParams);
+            return operation;
         }
 
         private sealed class UnknownSwaggerDocument(string documentName, IEnumerable<string> knownDocuments) : InvalidOperationException(string.Format(

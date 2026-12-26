@@ -14,24 +14,18 @@ using Swashbuckle.AspNetCore.SwaggerGen;
 
 namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
 {
-    /// <summary>
-    /// Tests for the ODataQueryOptionsDocumentFilter.
-    /// </summary>
     [TestClass]
     public class ODataQueryOptionsDocumentFilterTests
     {
         [TestMethod]
         public void Apply_AddsODataQueryParameters_ToCollectionEndpoints()
         {
-            // Arrange
             var filter = new ODataQueryOptionsDocumentFilter();
             var document = CreateTestDocument();
             var context = new DocumentFilterContext([], null!, null!);
 
-            // Act
             filter.Apply(document, context);
 
-            // Assert
             var getOperation = GetRequiredOperation(document, "/Products", HttpMethod.Get);
 
             AssertHasParameter(getOperation, "$filter");
@@ -41,31 +35,144 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
             AssertHasParameter(getOperation, "$top");
             AssertHasParameter(getOperation, "$skip");
             AssertHasParameter(getOperation, "$count");
+            AssertHasParameter(getOperation, "$format");
         }
 
         [TestMethod]
-        public void Apply_DoesNotAddParameters_ToSingleEntityEndpoints()
+        public void Apply_DoesNotAddParameters_ToNonCollectionEndpoints()
         {
-            // Arrange
             var filter = new ODataQueryOptionsDocumentFilter();
             var document = CreateTestDocument();
-            var context = new DocumentFilterContext([], null!, null!);
+            document.Paths["/"] = CreateGetPathItem();
+            document.Paths["/$metadata"] = CreateGetPathItem();
+            document.Paths["/Products/$count"] = CreateGetPathItem();
+            document.Paths["/Products(1)/Name"] = CreateGetPathItem();
+            document.Paths["/Products/{key}"] = CreateGetPathItem();
+            document.Paths["/Products/{key}/$value"] = CreateGetPathItem();
+            document.Paths["/Products(1)/Category/$ref"] = CreateGetPathItem();
 
-            // Act
-            filter.Apply(document, context);
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
 
-            // Assert
-            var getOperation = GetRequiredOperation(document, "/Products({key})", HttpMethod.Get);
+            foreach (var nonCollectionPath in new[]
+            {
+                "/Products({key})",
+                "/",
+                "/$metadata",
+                "/Products/$count",
+                "/Products(1)/Name",
+                "/Products/{key}",
+                "/Products/{key}/$value",
+                "/Products(1)/Category/$ref"
+            })
+            {
+                var getOperation = GetRequiredOperation(document, nonCollectionPath, HttpMethod.Get);
+                AssertDoesNotHaveParameter(getOperation, "$filter");
+                AssertDoesNotHaveParameter(getOperation, "$top");
+                AssertDoesNotHaveParameter(getOperation, "$skip");
+            }
+        }
 
-            AssertDoesNotHaveParameter(getOperation, "$filter");
-            AssertDoesNotHaveParameter(getOperation, "$top");
-            AssertDoesNotHaveParameter(getOperation, "$skip");
+        [TestMethod]
+        public void Apply_WithNullPaths_DoesNotThrow()
+        {
+            var filter = new ODataQueryOptionsDocumentFilter();
+            var document = new OpenApiDocument { Info = new OpenApiInfo { Title = "Empty", Version = "v1" }, Paths = null! };
+
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
+
+            Assert.IsNull(document.Paths);
+        }
+
+        [TestMethod]
+        public void Apply_ClampsTopBounds_SoDefaultNeverExceedsMaximumOrGoesNegative()
+        {
+            var overSettings = new ODataQueryOptionsSettings { MaxTop = 20, DefaultTop = 500 };
+            var doc1 = CreateTestDocument();
+            new ODataQueryOptionsDocumentFilter(overSettings).Apply(doc1, new DocumentFilterContext([], null!, null!));
+            var top1 = GetRequiredSchema(GetSingleParameter(GetRequiredOperation(doc1, "/Products", HttpMethod.Get), "$top"));
+            Assert.AreEqual("20", top1.Maximum);
+            Assert.IsNotNull(top1.Default);
+            Assert.AreEqual(20, top1.Default.GetValue<int>());
+
+            var negativeSettings = new ODataQueryOptionsSettings { MaxTop = -5, DefaultTop = -10 };
+            var doc2 = CreateTestDocument();
+            new ODataQueryOptionsDocumentFilter(negativeSettings).Apply(doc2, new DocumentFilterContext([], null!, null!));
+            var top2 = GetRequiredSchema(GetSingleParameter(GetRequiredOperation(doc2, "/Products", HttpMethod.Get), "$top"));
+            Assert.IsNull(top2.Maximum);
+            Assert.IsNotNull(top2.Default);
+            Assert.AreEqual(0, top2.Default.GetValue<int>());
+
+            var unboundedSettings = new ODataQueryOptionsSettings { MaxTop = 0, DefaultTop = 25 };
+            var doc3 = CreateTestDocument();
+            new ODataQueryOptionsDocumentFilter(unboundedSettings).Apply(doc3, new DocumentFilterContext([], null!, null!));
+            var top3 = GetRequiredSchema(GetSingleParameter(GetRequiredOperation(doc3, "/Products", HttpMethod.Get), "$top"));
+            Assert.IsNull(top3.Maximum);
+            Assert.IsNotNull(top3.Default);
+            Assert.AreEqual(25, top3.Default.GetValue<int>());
+        }
+
+        [TestMethod]
+        public void Apply_WithPaginationEnabled_AnnotatesRefCollectionResponseWithoutMutatingComponentSchema()
+        {
+            var componentSchema = new OpenApiSchema
+            {
+                Type = JsonSchemaType.Object,
+                Description = "Original Component Description",
+                Properties = new Dictionary<string, IOpenApiSchema>
+                {
+                    ["value"] = new OpenApiSchema { Type = JsonSchemaType.Array, Items = new OpenApiSchema { Type = JsonSchemaType.Object } }
+                }
+            };
+
+            var document = new OpenApiDocument
+            {
+                Info = new OpenApiInfo { Title = "Ref API", Version = "v1" },
+                Components = new OpenApiComponents
+                {
+                    Schemas = new Dictionary<string, IOpenApiSchema>
+                    {
+                        ["ProductCollection"] = componentSchema
+                    }
+                },
+                Paths = []
+            };
+
+            document.Paths["/Products"] = new OpenApiPathItem
+            {
+                Operations = new Dictionary<HttpMethod, OpenApiOperation>
+                {
+                    [HttpMethod.Get] = new OpenApiOperation
+                    {
+                        Parameters = [],
+                        Responses = new OpenApiResponses
+                        {
+                            ["200"] = new OpenApiResponse
+                            {
+                                Description = "Retrieved entities",
+                                Content = new Dictionary<string, IOpenApiMediaType>
+                                {
+                                    ["application/json"] = new OpenApiMediaType
+                                    {
+                                        Schema = new OpenApiSchemaReference("ProductCollection", document)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+            new ODataQueryOptionsDocumentFilter().Apply(document, new DocumentFilterContext([], null!, null!));
+
+            var response = GetRequiredOperation(document, "/Products", HttpMethod.Get).Responses!["200"]!;
+            Assert.IsNotNull(response.Description);
+            Assert.Contains("@odata.count", response.Description);
+            Assert.AreEqual("Original Component Description", componentSchema.Description);
         }
 
         [TestMethod]
         public void Apply_WithDisabledSettings_DoesNotAddParameters()
         {
-            // Arrange
             var settings = new ODataQueryOptionsSettings
             {
                 EnableFilter = false,
@@ -74,12 +181,9 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
             };
             var filter = new ODataQueryOptionsDocumentFilter(settings);
             var document = CreateTestDocument();
-            var context = new DocumentFilterContext([], null!, null!);
 
-            // Act
-            filter.Apply(document, context);
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
 
-            // Assert
             var getOperation = GetRequiredOperation(document, "/Products", HttpMethod.Get);
 
             AssertDoesNotHaveParameter(getOperation, "$filter");
@@ -90,15 +194,11 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
         [TestMethod]
         public void Apply_AddsCorrectParameterTypes()
         {
-            // Arrange
             var filter = new ODataQueryOptionsDocumentFilter();
             var document = CreateTestDocument();
-            var context = new DocumentFilterContext([], null!, null!);
 
-            // Act
-            filter.Apply(document, context);
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
 
-            // Assert
             var getOperation = GetRequiredOperation(document, "/Products", HttpMethod.Get);
 
             var topParam = GetSingleParameter(getOperation, "$top");
@@ -118,7 +218,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
         [TestMethod]
         public void Apply_AddsExamplesToParameters()
         {
-            // Arrange
             var settings = new ODataQueryOptionsSettings
             {
                 FilterExample = "Name eq 'Test'",
@@ -127,12 +226,9 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
             };
             var filter = new ODataQueryOptionsDocumentFilter(settings);
             var document = CreateTestDocument();
-            var context = new DocumentFilterContext([], null!, null!);
 
-            // Act
-            filter.Apply(document, context);
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
 
-            // Assert
             var getOperation = GetRequiredOperation(document, "/Products", HttpMethod.Get);
 
             var filterParam = GetSingleParameter(getOperation, "$filter");
@@ -145,11 +241,9 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
         [TestMethod]
         public void Apply_DoesNotDuplicateParameters()
         {
-            // Arrange - Document with existing parameters
             var document = CreateTestDocument();
             var getOperation = GetRequiredOperation(document, "/Products", HttpMethod.Get);
 
-            // Add an existing $filter parameter
             GetRequiredParameters(getOperation).Add(new OpenApiParameter
             {
                 Name = "$filter",
@@ -158,54 +252,35 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
             });
 
             var filter = new ODataQueryOptionsDocumentFilter();
-            var context = new DocumentFilterContext([], null!, null!);
 
-            // Act
-            filter.Apply(document, context);
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
 
-            // Assert
             Assert.ContainsSingle(p => p.Name == "$filter", GetRequiredParameters(getOperation));
         }
 
         [TestMethod]
         public void Apply_WithSearchEnabled_AddsSearchParameter()
         {
-            // Arrange
-            var settings = new ODataQueryOptionsSettings
-            {
-                EnableSearch = true
-            };
+            var settings = new ODataQueryOptionsSettings { EnableSearch = true };
             var filter = new ODataQueryOptionsDocumentFilter(settings);
             var document = CreateTestDocument();
-            var context = new DocumentFilterContext([], null!, null!);
 
-            // Act
-            filter.Apply(document, context);
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
 
-            // Assert
             var getOperation = GetRequiredOperation(document, "/Products", HttpMethod.Get);
-
             AssertHasParameter(getOperation, "$search");
         }
 
         [TestMethod]
         public void Apply_WithFormatEnabled_AddsFormatParameter()
         {
-            // Arrange
-            var settings = new ODataQueryOptionsSettings
-            {
-                EnableFormat = true
-            };
+            var settings = new ODataQueryOptionsSettings { EnableFormat = true };
             var filter = new ODataQueryOptionsDocumentFilter(settings);
             var document = CreateTestDocument();
-            var context = new DocumentFilterContext([], null!, null!);
 
-            // Act
-            filter.Apply(document, context);
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
 
-            // Assert
             var getOperation = GetRequiredOperation(document, "/Products", HttpMethod.Get);
-
             var formatParam = GetSingleParameter(getOperation, "$format");
             var formatSchema = GetRequiredSchema(formatParam);
             Assert.IsNotNull(formatSchema.Enum);
@@ -215,12 +290,10 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
         [TestMethod]
         public void Apply_SkipsNonGetOperations()
         {
-            // Arrange
             var filter = new ODataQueryOptionsDocumentFilter();
             var document = CreateTestDocument();
             var productsPath = GetRequiredPathItem(document, "/Products");
 
-            // Add a POST operation
             var operations = productsPath.Operations;
             Assert.IsNotNull(operations);
             operations[HttpMethod.Post] = new OpenApiOperation
@@ -229,12 +302,8 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
                 Parameters = []
             };
 
-            var context = new DocumentFilterContext([], null!, null!);
+            filter.Apply(document, new DocumentFilterContext([], null!, null!));
 
-            // Act
-            filter.Apply(document, context);
-
-            // Assert - POST should not have query parameters
             var postOperation = GetRequiredOperation(document, "/Products", HttpMethod.Post);
             Assert.DoesNotContain(p => p.Name?.StartsWith('$') == true, GetRequiredParameters(postOperation));
         }
@@ -242,10 +311,8 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
         [TestMethod]
         public void Settings_DefaultValues_AreCorrect()
         {
-            // Arrange & Act
             var settings = new ODataQueryOptionsSettings();
 
-            // Assert
             Assert.IsTrue(settings.EnableFilter);
             Assert.IsTrue(settings.EnableSelect);
             Assert.IsTrue(settings.EnableExpand);
@@ -260,7 +327,20 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
             Assert.AreEqual(50, settings.DefaultTop);
         }
 
-        #region Helper Methods
+        private static OpenApiPathItem CreateGetPathItem() => new()
+        {
+            Operations = new Dictionary<HttpMethod, OpenApiOperation>
+            {
+                [HttpMethod.Get] = new OpenApiOperation
+                {
+                    Parameters = [],
+                    Responses = new OpenApiResponses
+                    {
+                        ["200"] = new OpenApiResponse { Description = "Success" }
+                    }
+                }
+            }
+        };
 
         private static OpenApiDocument CreateTestDocument() => new()
         {
@@ -296,21 +376,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
                         }
                     }
                 },
-                ["/Products({key})"] = new OpenApiPathItem
-                {
-                    Operations = new Dictionary<HttpMethod, OpenApiOperation>
-                    {
-                        [HttpMethod.Get] = new OpenApiOperation
-                        {
-                            Summary = "Get Product",
-                            Parameters = [],
-                            Responses = new OpenApiResponses
-                            {
-                                ["200"] = new OpenApiResponse { Description = "Success" }
-                            }
-                        }
-                    }
-                }
+                ["/Products({key})"] = CreateGetPathItem()
             }
         };
 
@@ -351,7 +417,5 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.OpenApi
 
         private static IOpenApiParameter GetSingleParameter(OpenApiOperation operation, string parameterName) =>
             Assert.ContainsSingle(p => p.Name == parameterName, GetRequiredParameters(operation), $"Expected exactly one '{parameterName}' parameter.");
-
-        #endregion
     }
 }
