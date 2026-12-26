@@ -204,8 +204,8 @@ Key properties:
 - `SwaggerDocs`: named document map (`name -> (route, OpenApiInfo)`)
 - `EdmModels`: route -> `IEdmModel`
 - `QueryOptionsSettings`: query option documentation settings
-- `EnableDocumentCaching`: caches generated OpenAPI documents per document name to avoid rebuilding on every request
-- `GenerateAdditionalODataPaths`: controls whether synthetic OData property, `$value`, `$ref`, and `$count` paths are appended beyond discovered endpoints
+- `EnableDocumentCaching`: caches generated OpenAPI documents per `(documentName, host, basePath, routePrefix)` with automatic `EndpointDataSource` change-token invalidation (default: `true`)
+- `GenerateAdditionalODataPaths`: opt-in flag that appends OpenAPI-valid synthetic property, media `$value`, and navigation `$ref` paths beyond discovered endpoints (default: `false`)
 - `ConfigureOpenApiConvertSettings`: optional callback to customize `OpenApiConvertSettings` before EDM-to-OpenAPI conversion
 
 ### ODataQueryOptionsSettings

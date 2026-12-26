@@ -16,13 +16,13 @@ using Microsoft.AspNetCore.OData.Routing.Template;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 using Microsoft.OData.Edm;
 using Microsoft.OData.ModelBuilder;
 using Microsoft.OpenApi;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using Moq;
 using Swashbuckle.AspNetCore.Community.OData.DependencyInjection;
 using Swashbuckle.AspNetCore.Community.OData.OpenApi;
 using Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator;
@@ -111,7 +111,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
         {
             var model = CreateModel("Products");
             var services = new ServiceCollection();
-            services.AddSingleton(Mock.Of<IWebHostEnvironment>(e => e.ApplicationName == "TestApp"));
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("TestApp"));
             services.AddSingleton<EndpointDataSource>(CreateEndpointDataSource("odata", "Products", model));
             services.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", model));
             services.AddSwaggerGenForOData(opt =>
@@ -139,7 +139,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
         {
             var model = CreateModel("Products");
             var services = new ServiceCollection();
-            services.AddSingleton(Mock.Of<IWebHostEnvironment>(e => e.ApplicationName == "TestApp"));
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("TestApp"));
             services.AddSingleton<EndpointDataSource>(CreateEndpointDataSource("odata", "Products", model));
             services.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", model));
             services.AddEnhancedSwaggerGenODataWithQueryOptions(
@@ -158,7 +158,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
         public void AddODataSwaggerGen_AndLegacyExtensionShims_RegisterServices()
         {
             var services = new ServiceCollection();
-            services.AddSingleton(Mock.Of<IWebHostEnvironment>(e => e.ApplicationName == "TestApp"));
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("TestApp"));
             services.AddODataSwaggerGen(opt => opt.SwaggerDoc("v1", new OpenApiInfo { Title = "OData", Version = "v1" }));
 
             var legacyServices = new ServiceCollection();
@@ -227,6 +227,16 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.DependencyInjection
             public IEdmModel Model { get; } = model;
             public ODataPathTemplate Template { get; } = template;
             public bool IsConventional => true;
+        }
+
+        private sealed class TestWebHostEnvironment(string applicationName) : IWebHostEnvironment
+        {
+            public string ApplicationName { get; set; } = applicationName;
+            public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+            public string WebRootPath { get; set; } = string.Empty;
+            public string EnvironmentName { get; set; } = "Development";
+            public string ContentRootPath { get; set; } = string.Empty;
+            public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
         }
     }
 }

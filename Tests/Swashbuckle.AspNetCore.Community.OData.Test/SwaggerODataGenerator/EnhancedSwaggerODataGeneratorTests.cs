@@ -21,12 +21,12 @@ using Microsoft.AspNetCore.OData.Routing.Template;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
 using Microsoft.OData.Edm;
 using Microsoft.OpenApi;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
-using Moq;
 using Swashbuckle.AspNetCore.Community.OData.DependencyInjection;
 using Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator;
 using Swashbuckle.AspNetCore.Swagger;
@@ -47,7 +47,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.SwaggerODataGenerator
 
             var filterSpy = new CountingDocumentFilter();
             var services = new ServiceCollection();
-            services.AddSingleton(Mock.Of<IWebHostEnvironment>(e => e.ApplicationName == "TestApp"));
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("TestApp"));
             services.AddSingleton<EndpointDataSource>(dataSource);
             services.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", model));
             services.AddSwaggerGenForOData(opt =>
@@ -112,7 +112,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.SwaggerODataGenerator
             var asyncFilter = new CountingAsyncDocumentFilter();
 
             var services = new ServiceCollection();
-            services.AddSingleton(Mock.Of<IWebHostEnvironment>(e => e.ApplicationName == "TestApp"));
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("TestApp"));
             services.AddSingleton<EndpointDataSource>(dataSource);
             services.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", model));
             services.AddSwaggerGenForOData(opt =>
@@ -145,13 +145,8 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.SwaggerODataGenerator
         {
             var model = CreateComplexEdmModel();
             var services = new ServiceCollection();
-            var apiGroupProvider = new Mock<IApiDescriptionGroupCollectionProvider>();
-            apiGroupProvider
-                .Setup(p => p.ApiDescriptionGroups)
-                .Returns(new ApiDescriptionGroupCollection([], 1));
-
-            services.AddSingleton(Mock.Of<IWebHostEnvironment>(e => e.ApplicationName == "TestApp"));
-            services.AddSingleton(apiGroupProvider.Object);
+            services.AddSingleton<IWebHostEnvironment>(new TestWebHostEnvironment("TestApp"));
+            services.AddSingleton<IApiDescriptionGroupCollectionProvider>(new EmptyApiDescriptionGroupCollectionProvider());
             services.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", model));
             services.AddSwaggerGenForOData(opt =>
             {
@@ -240,6 +235,31 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.SwaggerODataGenerator
             Assert.DoesNotContain(p => p.Name == "$filter", singletonGet.Parameters ?? []);
             Assert.DoesNotContain(p => p.Name == "$top", singletonGet.Parameters ?? []);
             Assert.DoesNotContain(p => p.Name == "$skip", singletonGet.Parameters ?? []);
+
+            // Collection navigation under a keyed entity still receives $format and pagination.
+            var navCollectionGet = document.Paths["/Categories({Category-Id})/Products"].Operations![HttpMethod.Get];
+            Assert.Contains(p => p.Name == "$format", navCollectionGet.Parameters!);
+            Assert.Contains("@odata.count", navCollectionGet.Responses!["200"]!.Description!);
+        }
+
+        [TestMethod]
+        public void GetSwagger_InMinimalDiContainerWithoutWebHostEnvironment_StillExecutesCustomDocumentFilters()
+        {
+            var model = CreateComplexEdmModel();
+            var filterSpy = new CountingDocumentFilter();
+            var services = new ServiceCollection();
+            services.Configure<ODataOptions>(opt => opt.AddRouteComponents("odata", model));
+            services.AddSwaggerGenForOData(opt =>
+            {
+                opt.AddDocument("v1", "odata", new OpenApiInfo { Title = "Minimal DI", Version = "v1" });
+                opt.ConfigureSwaggerGen = s => s.AddDocumentFilterInstance(filterSpy);
+            });
+
+            using var provider = services.BuildServiceProvider();
+            var doc = provider.GetRequiredService<ISwaggerProvider>().GetSwagger("v1");
+
+            Assert.AreEqual(1, filterSpy.InvocationCount);
+            Assert.AreEqual("custom-sync", doc.Info.Description);
         }
 
         [TestMethod]
@@ -555,6 +575,21 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.SwaggerODataGenerator
             public IEdmModel Model { get; } = model;
             public ODataPathTemplate Template { get; } = template;
             public bool IsConventional => true;
+        }
+
+        private sealed class EmptyApiDescriptionGroupCollectionProvider : IApiDescriptionGroupCollectionProvider
+        {
+            public ApiDescriptionGroupCollection ApiDescriptionGroups { get; } = new([], 1);
+        }
+
+        private sealed class TestWebHostEnvironment(string applicationName) : IWebHostEnvironment
+        {
+            public string ApplicationName { get; set; } = applicationName;
+            public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+            public string WebRootPath { get; set; } = string.Empty;
+            public string EnvironmentName { get; set; } = "Development";
+            public string ContentRootPath { get; set; } = string.Empty;
+            public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
         }
     }
 }

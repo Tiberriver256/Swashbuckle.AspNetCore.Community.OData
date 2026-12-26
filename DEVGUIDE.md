@@ -24,10 +24,8 @@ dotnet pack Source/Swashbuckle.AspNetCore.Community.OData/Swashbuckle.AspNetCore
 Check the coverage gate locally (needs `pwsh`):
 
 ```bash
-./scripts/Check-Coverage.ps1 -Threshold 0.30
+./scripts/Check-Coverage.ps1 -Threshold 0.80
 ```
-
-Raise the floor as tests grow, target 60.
 
 The library multi-targets `net8.0;net9.0;net10.0`; tests and samples run on `net10.0`.
 Treat `TreatWarningsAsErrors=true` (root `Directory.Build.props`) as the quality gate — do not

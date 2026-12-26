@@ -45,7 +45,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
                     continue;
                 }
 
-                if (!IsCollectionEndpoint(path.Key, singletonLookup))
+                if (!IsCollectionEndpoint(path.Key, singletonLookup, document, getOperation))
                 {
                     continue;
                 }
@@ -62,7 +62,11 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
             }
         }
 
-        internal static bool IsCollectionEndpoint(string? path, IReadOnlyDictionary<string, IEdmSingleton>? singletons = null)
+        internal static bool IsCollectionEndpoint(
+            string? path,
+            IReadOnlyDictionary<string, IEdmSingleton>? singletons = null,
+            OpenApiDocument? document = null,
+            OpenApiOperation? getOperation = null)
         {
             if (string.IsNullOrWhiteSpace(path))
             {
@@ -75,18 +79,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
                 return false;
             }
 
-            // Keyed paths (including literal keys like /Products(1)/Name) and bound operation invocations.
-            if (trimmed.Contains('(') || trimmed.Contains(')'))
-            {
-                return false;
-            }
-
-            // Key-as-segment and templated paths like /Products/{key}.
-            if (trimmed.Contains('{') || trimmed.Contains('}'))
-            {
-                return false;
-            }
-
             var segments = trimmed.Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (segments.Length == 0)
             {
@@ -94,12 +86,26 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
             }
 
             var lastSegment = segments[^1];
-            if (string.Equals(lastSegment, "$metadata", StringComparison.OrdinalIgnoreCase)
+            if ((lastSegment.StartsWith('{') && lastSegment.EndsWith('}'))
+                || string.Equals(lastSegment, "$metadata", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(lastSegment, "$count", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(lastSegment, "$value", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(lastSegment, "$ref", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
+            }
+
+            // Keyed paths, key-as-segment paths, and parameterized function paths are collections
+            // only when the 200 response explicitly describes a collection (e.g., collection navs or composable collection functions).
+            var hasKeyOrTemplate = trimmed.Contains('(')
+                || trimmed.Contains(')')
+                || trimmed.Contains('{')
+                || trimmed.Contains('}');
+            if (hasKeyOrTemplate)
+            {
+                return document != null
+                    && getOperation != null
+                    && IsExplicitCollectionResponse(document, getOperation);
             }
 
             if (singletons != null && singletons.TryGetValue(segments[0], out var singleton))
@@ -116,7 +122,81 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
                 }
             }
 
+            if (singletons == null && document != null && getOperation != null && IsSingleEntityResponse(document, getOperation))
+            {
+                return false;
+            }
+
             return true;
+        }
+
+        private static bool IsExplicitCollectionResponse(OpenApiDocument document, OpenApiOperation operation)
+        {
+            if (operation.Responses == null
+                || !operation.Responses.TryGetValue("200", out var response)
+                || response == null)
+            {
+                return false;
+            }
+
+            if (response is OpenApiResponseReference responseRef)
+            {
+                var refId = responseRef.Reference?.Id;
+                if (!string.IsNullOrEmpty(refId)
+                    && refId.Contains("CollectionResponse", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                if (!string.IsNullOrEmpty(refId)
+                    && document.Components?.Responses != null
+                    && document.Components.Responses.TryGetValue(refId, out var targetResponse))
+                {
+                    response = targetResponse;
+                }
+            }
+
+            if (response.Content == null || response.Content.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var content in response.Content.Values)
+            {
+                var schema = content.Schema;
+                if (schema == null)
+                {
+                    continue;
+                }
+
+                if (schema is OpenApiSchemaReference schemaRef)
+                {
+                    var refId = schemaRef.Reference?.Id;
+                    if (!string.IsNullOrEmpty(refId)
+                        && refId.Contains("CollectionResponse", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+
+                    if (!string.IsNullOrEmpty(refId)
+                        && document.Components?.Schemas != null
+                        && document.Components.Schemas.TryGetValue(refId, out var resolved))
+                    {
+                        schema = resolved;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+
+                if (IsCollectionSchema(schema))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         internal static (int MaxTop, int DefaultTop) NormalizeTopBounds(int maxTop, int defaultTop)
@@ -127,6 +207,105 @@ namespace Swashbuckle.AspNetCore.Community.OData.OpenApi
                 : Math.Max(0, defaultTop);
 
             return (clampedMaxTop, clampedDefaultTop);
+        }
+
+        private static bool IsSingleEntityResponse(OpenApiDocument document, OpenApiOperation operation)
+        {
+            if (operation.Responses == null
+                || !operation.Responses.TryGetValue("200", out var response)
+                || response == null)
+            {
+                return false;
+            }
+
+            if (response is OpenApiResponseReference responseRef)
+            {
+                var refId = responseRef.Reference?.Id;
+                if (!string.IsNullOrEmpty(refId)
+                    && refId.Contains("CollectionResponse", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                if (!string.IsNullOrEmpty(refId)
+                    && document.Components?.Responses != null
+                    && document.Components.Responses.TryGetValue(refId, out var targetResponse))
+                {
+                    response = targetResponse;
+                }
+            }
+
+            if (response.Content == null || response.Content.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var content in response.Content.Values)
+            {
+                var schema = content.Schema;
+                if (schema == null)
+                {
+                    continue;
+                }
+
+                if (schema is OpenApiSchemaReference schemaRef)
+                {
+                    var refId = schemaRef.Reference?.Id;
+                    if (!string.IsNullOrEmpty(refId)
+                        && refId.Contains("CollectionResponse", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+
+                    if (!string.IsNullOrEmpty(refId)
+                        && document.Components?.Schemas != null
+                        && document.Components.Schemas.TryGetValue(refId, out var resolved))
+                    {
+                        schema = resolved;
+                    }
+                    else
+                    {
+                        // Referenced entity schema without CollectionResponse naming indicates a single-entity / singleton response.
+                        return true;
+                    }
+                }
+
+                if (IsCollectionSchema(schema))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsCollectionSchema(IOpenApiSchema schema)
+        {
+            if (schema.Items != null || (schema.Type & JsonSchemaType.Array) != 0)
+            {
+                return true;
+            }
+
+            if (schema.Properties != null
+                && schema.Properties.TryGetValue("value", out var valueProp)
+                && valueProp != null
+                && (valueProp.Items != null || (valueProp.Type & JsonSchemaType.Array) != 0))
+            {
+                return true;
+            }
+
+            if (schema.AllOf != null)
+            {
+                foreach (var sub in schema.AllOf)
+                {
+                    if (IsCollectionSchema(sub))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         private static Dictionary<string, IEdmSingleton>? BuildSingletonLookup(IEdmModel? model)

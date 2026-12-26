@@ -13,6 +13,7 @@ using System.Net.Http;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.AspNetCore.OData.Routing;
@@ -77,7 +78,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             }
 
             var endpointDataSource = this.serviceProvider.GetService<EndpointDataSource>();
-            var swaggerGenOptions = this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            var swaggerGenOptions = this.TryResolveSwaggerGeneratorOptions();
             var normalizedRoute = ODataEndpointPathProvider.NormalizePrefix(odataRoute);
 
             if (!this.generatorOptions.EnableDocumentCaching)
@@ -114,7 +115,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 throw new UnknownSwaggerDocument(documentName, this.GetKnownDocumentNames());
             }
 
-            var swaggerGenOptions = this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            var swaggerGenOptions = this.TryResolveSwaggerGeneratorOptions();
             if (swaggerGenOptions == null || swaggerGenOptions.DocumentAsyncFilters.Count == 0)
             {
                 return this.GetSwagger(documentName, host, basePath);
@@ -293,7 +294,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
 
         private bool TryCreateFallbackSwaggerGenerator(string documentName, out SwaggerGenerator generator)
         {
-            var swaggerGenOptions = this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            var swaggerGenOptions = this.TryResolveSwaggerGeneratorOptions();
             if (swaggerGenOptions != null && swaggerGenOptions.SwaggerDocs.ContainsKey(documentName))
             {
                 var apiDescriptionsProvider = this.serviceProvider.GetService<IApiDescriptionGroupCollectionProvider>();
@@ -314,7 +315,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
 
         private IEnumerable<string> GetKnownDocumentNames()
         {
-            var swaggerGenOptions = this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            var swaggerGenOptions = this.TryResolveSwaggerGeneratorOptions();
             if (swaggerGenOptions == null || swaggerGenOptions.SwaggerDocs.Count == 0)
             {
                 return this.generatorOptions.SwaggerDocs.Keys;
@@ -323,6 +324,58 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             return this.generatorOptions.SwaggerDocs.Keys
                 .Concat(swaggerGenOptions.SwaggerDocs.Keys)
                 .Distinct(StringComparer.Ordinal);
+        }
+
+        private SwaggerGeneratorOptions? TryResolveSwaggerGeneratorOptions()
+        {
+            // Swashbuckle's ConfigureSwaggerGeneratorOptions requires IWebHostEnvironment; fall back to SwaggerGenOptions in minimal DI containers.
+            if (this.serviceProvider.GetService<IWebHostEnvironment>() != null)
+            {
+                return this.serviceProvider.GetService<IOptions<SwaggerGeneratorOptions>>()?.Value;
+            }
+
+            var genOptions = this.serviceProvider.GetService<IOptions<SwaggerGenOptions>>()?.Value;
+            if (genOptions == null)
+            {
+                return null;
+            }
+
+            var resolved = new SwaggerGeneratorOptions
+            {
+                SwaggerDocs = new Dictionary<string, OpenApiInfo>(genOptions.SwaggerGeneratorOptions.SwaggerDocs)
+            };
+
+            foreach (var filter in genOptions.SwaggerGeneratorOptions.DocumentFilters)
+            {
+                resolved.DocumentFilters.Add(filter);
+            }
+
+            foreach (var filter in genOptions.SwaggerGeneratorOptions.DocumentAsyncFilters)
+            {
+                resolved.DocumentAsyncFilters.Add(filter);
+            }
+
+            foreach (var descriptor in genOptions.DocumentFilterDescriptors)
+            {
+                if (descriptor.Type == typeof(ODataQueryOptionsDocumentFilter))
+                {
+                    continue;
+                }
+
+                var instance = descriptor.FilterInstance
+                    ?? ActivatorUtilities.CreateInstance(this.serviceProvider, descriptor.Type, descriptor.Arguments ?? []);
+                if (instance is IDocumentFilter filter)
+                {
+                    resolved.DocumentFilters.Add(filter);
+                }
+
+                if (instance is IDocumentAsyncFilter asyncFilter)
+                {
+                    resolved.DocumentAsyncFilters.Add(asyncFilter);
+                }
+            }
+
+            return resolved;
         }
 
         private bool TryResolveEdmModel(string odataRoute, out IEdmModel edmModel)
