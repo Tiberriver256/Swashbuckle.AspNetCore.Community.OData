@@ -1,154 +1,94 @@
-# Validation Harness Checklist
+# Validation harness checklist
 
-This checklist verifies that the enhanced OData Swagger implementation works correctly.
+Manual checklist for verifying Swagger UI rendering and live execution against `Examples/ValidationHarness`.
 
-## 🚀 Running the Validation API
+## Run the app
 
 ```bash
-cd Examples/ValidationHarness
-dotnet run
+dotnet run --project Examples/ValidationHarness/ValidationHarness.csproj
 ```
 
-Then open the Swagger URL printed at startup (commonly: **http://localhost:5000/swagger**).
+Open the Swagger URL printed at startup (default: `http://localhost:5000/swagger`).
 
-## ✅ Validation Tests
+## Checks
 
-### 1. Swagger UI Loads
-- [ ] Swagger UI opens without errors
-- [ ] Three API versions are shown:
-  - "OData API v1 (Default Route)"
-  - "OData API v2 (Advanced)"
-  - "Standard REST API"
+### 1. Swagger UI documents
 
-### 2. OData Query Options Documentation
+- [ ] Swagger UI opens with zero console or schema errors.
+- [ ] Three definitions appear in the top-right selector:
+  - `OData API v1 (Default Route)`
+  - `OData API v2 (Advanced)`
+  - `Standard REST API`
 
-Navigate to **OData API v1** → **Products** → **GET /Products**
+### 2. OData query options and "Try it out"
 
-Verify these parameters are present:
-- [ ] `$filter` - with example "Name eq 'Product A' and Price gt 100"
-- [ ] `$select` - with example "Id,Name,Price,Category"
-- [ ] `$expand` - with example "Category($select=Name),Supplier"
-- [ ] `$orderby` - with example "Price desc,Name asc"
-- [ ] `$top` - with type "integer" and maximum 100
-- [ ] `$skip` - with type "integer"
-- [ ] `$count` - with type "boolean"
-- [ ] `$search` - included in list
-- [ ] `$format` - with enum values for JSON formats
+Open `OData API v1`, expand `Products`, then open `GET /Products`.
 
-### 3. HTTP Methods Coverage
+- [ ] `$filter`, `$select`, `$expand`, `$orderby`, `$top`, `$skip`, `$count`, `$search`, and `$format` appear as optional query parameters.
+- [ ] `$filter`, `$select`, `$expand`, and `$orderby` show EDM-derived examples using `Product` properties (`Price`, `Name`, `Category`, `Supplier`), not placeholder fields.
+- [ ] `$top` has `integer` type, minimum `1`, and maximum `100` (from `[EnableQuery]` and global settings).
+- [ ] Optional query parameters (`$top`, `$count`, `$format`) have no pre-filled `default` value.
+- [ ] Clicking **Try it out** then **Execute** with no edits sends `GET /odata/Products` and returns HTTP `200`.
 
-Navigate to **Products** endpoints:
+### 3. Per-endpoint `[EnableQuery]` filtering
 
-- [ ] `GET /Products` - List with query options
-- [ ] `POST /Products` - Create with request body schema
-- [ ] `GET /Products({key})` - Get single
-- [ ] `PUT /Products({key})` - Full update with request body
-- [ ] `PATCH /Products({key})` - Partial update (Delta<T>)
-- [ ] `DELETE /Products({key})` - Delete
+- [ ] Endpoints with restricted `[EnableQuery]` settings show only their allowed query options.
+- [ ] Single-entity (`GET /Products({key})`), singleton (`GET /PrimarySupplier`), and raw-value (`GET /Categories({key})/Name/$value`) endpoints do not show collection query parameters (`$filter`, `$orderby`, `$top`, `$skip`, `$count`).
 
-### 4. Method Overloads
+### 4. Controller metadata bridge
 
-Navigate to **Categories** → Check for:
-- [ ] `GET /Categories` - List
-- [ ] `GET /Categories({key})` - Single
-- [ ] `GET /Categories({key})/Products` - Navigation property
-- [ ] `GET /Categories({key})/Name` - Property access
-- [ ] `GET /Categories({key})/Name/$value` - Raw value
+- [ ] Operations with XML doc comments show `<summary>` and `<remarks>` in Swagger UI.
+- [ ] Operations marked with `[Authorize]` show a lock icon when a security scheme is configured.
+- [ ] Operations marked with `[Obsolete]` appear struck through as deprecated.
 
-### 5. OData Functions
+### 5. CRUD operations and HTTP methods
 
-Navigate to **Products** → Look for:
-- [ ] `GET /Products/GetByPriceRange(minPrice={minPrice},maxPrice={maxPrice})`
-  - Verify parameters: minPrice, maxPrice
-  - Verify response: Collection of Products
+Under `Products`:
 
-### 6. OData Actions
+- [ ] `GET /Products` (list)
+- [ ] `POST /Products` (create with request body schema)
+- [ ] `GET /Products({key})` (single entity)
+- [ ] `PUT /Products({key})` (full update)
+- [ ] `PATCH /Products({key})` (partial update)
+- [ ] `DELETE /Products({key})` (delete)
 
-Navigate to **Products** → Look for:
-- [ ] `POST /Products({key})/Rate`
-  - Verify parameters: rating, comment
-  - Verify response schema
+### 6. Method overloads and property paths
 
-### 7. Singleton
+Under `Categories`:
 
-Navigate to **Suppliers** → Look for:
-- [ ] `GET /PrimarySupplier` - Singleton endpoint
+- [ ] `GET /Categories`
+- [ ] `GET /Categories({key})`
+- [ ] `GET /Categories({key})/Products`
+- [ ] `GET /Categories({key})/Name`
+- [ ] `GET /Categories({key})/Name/$value`
 
-### 8. Complex Types
+### 7. Functions, actions, singletons, complex types, and `$ref`
 
-Navigate to **Suppliers** → Look for:
-- [ ] `GET /Suppliers({key})/Address` - Complex type property
+- [ ] `GET /Products/GetByPriceRange(minPrice={minPrice},maxPrice={maxPrice})` lists `minPrice` and `maxPrice` parameters.
+- [ ] `POST /Products({key})/Rate` lists `rating` and `comment` parameters.
+- [ ] `GET /PrimarySupplier` appears under `Suppliers`.
+- [ ] `GET /Suppliers({key})/Address` documents the `Address` complex type.
+- [ ] `GET`, `PUT`, and `DELETE` paths for `/Products({key})/Category/$ref` appear.
 
-### 9. Navigation Property $ref
+### 8. Multiple API versions
 
-Verify these paths are documented (may be under expanded sections):
-- [ ] `GET /Products({key})/Category/$ref`
-- [ ] `PUT /Products({key})/Category/$ref`
-- [ ] `DELETE /Products({key})/Category/$ref`
+- [ ] `v1` (`odata` prefix) lists `Products`, `Categories`, `Suppliers`, and `PrimarySupplier`.
+- [ ] `v2` (`v2` prefix) lists `Products`, `Categories`, `Customers`, `CanPurchase`, and `GetPremium`.
+- [ ] `Standard REST API` (`non-odata`) lists non-OData controller endpoints.
 
-### 10. Multiple API Versions
+### 9. Raw OpenAPI JSON
 
-Switch between API versions in the top-right dropdown:
+Open `/swagger/v1/swagger.json` and check:
 
-**v1 (odata route):**
-- [ ] Shows Products, Categories, Suppliers
-- [ ] Shows PrimarySupplier singleton
-
-**v2 (v2 route):**
-- [ ] Shows Products, Categories, Customers
-- [ ] Shows CanPurchase function on Customers
-- [ ] Shows GetPremium function on Customers
-
-### 11. Execute Queries (Optional but Recommended)
-
-Try executing some requests:
-
-```
-GET /odata/Products?$top=5
-GET /odata/Products?$filter=Price gt 50
-GET /odata/Products?$select=Id,Name,Price
-GET /odata/Products?$expand=Category
-GET /odata/Products(1)
-GET /odata/Categories(1)/Name
-GET /odata/PrimarySupplier
-```
-
-### 12. OpenAPI Document Structure
-
-Open raw JSON at **http://localhost:5000/swagger/v1/swagger.json**:
-
-- [ ] `openapi` version is "3.0.1"
-- [ ] `info.title` is "OData Validation API (v1)"
-- [ ] `paths` contains at least 15+ paths
-- [ ] `components.schemas` contains Product, Category, Supplier schemas
-- [ ] Product schema includes all properties with correct types
-- [ ] Schemas include OData annotations (@odata.count, @odata.nextLink)
-
-## 🐛 Common Issues
-
-### Issue: Query options not showing
-**Solution:** Check that `[EnableQuery]` attribute is on controller actions.
-
-### Issue: Missing paths
-**Solution:** Verify EDM model is correctly registered in Program.cs.
-
-### Issue: Swagger UI shows error
-**Solution:** Check console logs for schema generation errors.
-
-## 📝 Expected vs Actual
-
-Document any discrepancies here:
-
-| Feature | Expected | Actual | Status |
-|---------|----------|--------|--------|
-| | | | |
-
-## 🎉 Success Criteria
-
-The PR is ready to merge if:
-- [ ] All OData query options are documented
-- [ ] All CRUD operations show correct HTTP methods
-- [ ] Property access, $value, $ref paths are present
-- [ ] Functions and actions are documented
-- [ ] Multiple API versions work correctly
-- [ ] No errors in Swagger UI
+- [ ] Document parses as valid OpenAPI 3.x JSON.
+- [ ] `info.title` is `"OData Validation API (v1)"`.
+- [ ] `components.parameters` contains shared `$filter`, `$select`, `$orderby`, `$top`, `$skip`, `$count`, `$search`, and `$format` definitions (enabled via `UseComponentQueryParameters = true`).
+- [ ] `components.schemas` contains `Product`, `Category`, `Supplier`, and `Address`.
+- [ ] Live query requests return HTTP `200`:
+  - `GET /odata/Products?$top=5`
+  - `GET /odata/Products?$filter=Price gt 50`
+  - `GET /odata/Products?$select=Id,Name,Price`
+  - `GET /odata/Products?$expand=Category`
+  - `GET /odata/Products(1)`
+  - `GET /odata/Categories(1)/Name`
+  - `GET /odata/PrimarySupplier`

@@ -1,292 +1,95 @@
 # Swashbuckle.AspNetCore.Community.OData
 
-[![experimental](https://badges.github.io/stability-badges/dist/experimental.svg)](https://github.com/badges/stability-badges)
+[![Build](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/actions/workflows/build.yml)
+[![NuGet](https://img.shields.io/nuget/v/Swashbuckle.AspNetCore.Community.OData)](https://www.nuget.org/packages/Swashbuckle.AspNetCore.Community.OData)
+[![NuGet downloads](https://img.shields.io/nuget/dt/Swashbuckle.AspNetCore.Community.OData)](https://www.nuget.org/packages/Swashbuckle.AspNetCore.Community.OData)
 
-[![GitHub Actions Status](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/workflows/Build/badge.svg?branch=main)](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/actions) [![Swashbuckle.AspNetCore.Community.OData NuGet Package Downloads](https://img.shields.io/nuget/dt/Swashbuckle.AspNetCore.Community.OData)](https://www.nuget.org/packages/Swashbuckle.AspNetCore.Community.OData)
+Endpoint-aware OpenAPI generation for ASP.NET Core OData APIs on Swashbuckle. It combines ASP.NET Core endpoint routing with `Microsoft.OpenApi.OData` EDM conversion so generated specs match your real controllers, query constraints, authorization attributes, and XML comments.
 
-[![GitHub Actions Build History](https://buildstats.info/github/chart/tiberriver256/Swashbuckle.AspNetCore.Community.OData?branch=main&includeBuildsFromPullRequest=false)](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/actions)
+## Quick start
 
-**The most comprehensive OpenAPI (Swagger) documentation generator for ASP.NET Core OData APIs.**
+### Install the package
 
-Provides full support for OData query options ($filter, $select, $expand, etc.), real endpoint-based path generation, and seamless Swashbuckle integration.
-
-## 🎬 Swagger UI Demo
-
-<img src="./Images/swagger-ui-demo.webp" alt="Swagger UI demo" width="800" />
-
-If animation is not shown in your Markdown viewer, open [`Images/swagger-ui-demo.webp`](./Images/swagger-ui-demo.webp) directly.
-
-> [!TIP]
-> Start with [DOCUMENTATION.md](./DOCUMENTATION.md) for the canonical reference and [RELEASE_NOTES.md](./RELEASE_NOTES.md) for change history and breaking changes.
->
-> `AddEnhancedSwaggerGenOData*` is the default API path. `AddSwaggerGenOData` remains only as an obsolete compatibility shim.
-
-## ✨ Features
-
-- 🔍 **Full OData Query Support** - Automatic documentation of `$filter`, `$select`, `$expand`, `$orderby`, `$top`, `$skip`, `$count`, `$format` (and `$search` when enabled)
-- 📡 **Real Endpoint-Based Generation** - Uses actual ASP.NET Core endpoint routing for accurate API documentation
-- 🎯 **Complete OData Path Coverage** - Entity sets, singletons, functions, actions, property access, `$value`, `$ref`
-- 🚀 **HTTP Method Accuracy** - Correctly captures GET, POST, PUT, PATCH, DELETE with proper request/response schemas
-- 🔧 **Swashbuckle Integration** - Native integration with Swashbuckle.AspNetCore for UI and code generation
-- 📊 **Method Overloads** - Supports multiple actions with same name, different parameters
-- 🎨 **Customizable** - Configure query option examples, max page sizes, and more
-
-## 🚀 Quick Start
-
-### 1. Install Package
+Install the library and a UI package such as `Swashbuckle.AspNetCore.SwaggerUI`:
 
 ```bash
 dotnet add package Swashbuckle.AspNetCore.Community.OData
+dotnet add package Swashbuckle.AspNetCore.SwaggerUI
 ```
 
-### 2. Configure in Startup.cs
+### Register OData Swagger generation
+
+Register OData and call `AddSwaggerGenForOData()` in `Program.cs`. When you do not specify documents explicitly, the generator discovers routes from `ODataOptions.RouteComponents`, reads `[EnableQuery]` constraints from your controllers, and derives query hints from your EDM model.
 
 ```csharp
-public void ConfigureServices(IServiceCollection services)
-{
-    // Add OData with query features
-    services.AddControllers()
-        .AddOData(o => o
-            .AddRouteComponents("odata", GetEdmModel())
-            .EnableQueryFeatures(100)
-        );
+using Microsoft.AspNetCore.OData;
+using Microsoft.OData.ModelBuilder;
+using Swashbuckle.AspNetCore.Community.OData.DependencyInjection;
 
-    // Add enhanced OData Swagger with query options
-    services.AddEnhancedSwaggerGenODataWithQueryOptions(
-        odataSetupAction: opt =>
-        {
-            opt.SwaggerDoc(
-                "v1",
-                "odata",
-                new OpenApiInfo 
-                { 
-                    Title = "My OData API", 
-                    Version = "v1",
-                    Description = "Full OData query support with $filter, $select, $expand!"
-                }
-            );
-        },
-        queryOptionsSettings: new ODataQueryOptionsSettings
-        {
-            EnableFilter = true,
-            EnableSelect = true,
-            EnableExpand = true,
-            MaxTop = 100,
-            FilterExample = "Name eq 'John' and Age gt 18"
-        }
-    );
-
-}
-
-public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
-{
-    if (env.IsDevelopment())
-    {
-        app.UseDeveloperExceptionPage();
-    }
-
-    app.UseRouting();
-    app.UseAuthorization();
-
-    // Enable Swagger
-    app.UseSwagger();
-    app.UseSwaggerUI(c =>
-    {
-        c.SwaggerEndpoint("/swagger/v1/swagger.json", "My OData API v1");
-    });
-
-    app.UseEndpoints(endpoints =>
-    {
-        endpoints.MapControllers();
-    });
-}
-
-private static IEdmModel GetEdmModel()
-{
-    var builder = new ODataConventionModelBuilder();
-    builder.EntitySet<Product>("Products");
-    return builder.GetEdmModel();
-}
-```
-
-### 3. Configure in Program.cs (minimal hosting)
-
-```csharp
 var builder = WebApplication.CreateBuilder(args);
+var modelBuilder = new ODataConventionModelBuilder();
+modelBuilder.EntitySet<Product>("Products");
 
 builder.Services.AddControllers()
-    .AddOData(o => o
-        .AddRouteComponents("odata", GetEdmModel())
-        .EnableQueryFeatures(100));
-
-builder.Services.AddEnhancedSwaggerGenODataWithQueryOptions(
-    odataSetupAction: opt =>
-    {
-        opt.SwaggerDoc("v1", "odata", new OpenApiInfo
-        {
-            Title = "My OData API",
-            Version = "v1"
-        });
-    });
+    .AddOData(o => o.AddRouteComponents("odata", modelBuilder.GetEdmModel()).EnableQueryFeatures(100));
+builder.Services.AddSwaggerGenForOData();
 
 var app = builder.Build();
 app.UseSwagger();
-app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "My OData API v1"));
+app.UseSwaggerUI();
 app.MapControllers();
 app.Run();
 ```
 
-## 📖 v2.0 Feature Set (Released)
+Open `/swagger` and run **Try it out** on `GET /Products`. Optional query parameters omit `schema.Default`, so empty inputs do not send placeholder filters and the request returns `200`.
 
-### Enhanced Features
+### Use Scalar instead of Swagger UI
 
-- **Endpoint-Based Path Generation**: Uses actual ASP.NET Core endpoint routing instead of just EDM inference
-- **Full Query Options Documentation**: Every GET collection endpoint includes `$filter`, `$select`, `$expand`, etc.
-- **Complete Path Coverage**: Property access (`/Products(1)/Name`), `$value`, `$ref` paths
-- **Method Overload Support**: Multiple actions with same name are correctly documented
-- **Better HTTP Semantics**: Accurate methods, status codes, request/response schemas
-
-These features shipped in the v2.0 line (starting with v2.0.0).
-Track version-by-version status in [RELEASE_NOTES.md](./RELEASE_NOTES.md).
-See [ENHANCED_FEATURES.md](./ENHANCED_FEATURES.md) for detailed feature documentation.
-
-## 📊 Comparison with Other Approaches
-
-| Feature | Basic EDM | OData's Sample | **Enhanced Swashbuckle** |
-|---------|-----------|----------------|--------------------------|
-| OData Query Options | ❌ | ❌ | ✅ **Full support** |
-| Real Endpoint Paths | ❌ | ✅ | ✅ **+ Enhanced** |
-| Property Access Paths | ❌ | ❌ | ✅ **Added** |
-| $value/$ref Paths | ❌ | ❌ | ✅ **Added** |
-| Method Overloads | ❌ | ⚠️ | ✅ **Full** |
-| Swashbuckle Integration | ✅ | ❌ | ✅ **Native** |
-
-## 📝 Example Output
-
-```yaml
-paths:
-  /Products:
-    get:
-      summary: Get entities from Products
-      parameters:
-        - name: $filter
-          in: query
-          description: Filter using OData expressions
-          example: "Name eq 'John' and Price gt 100"
-        - name: $select
-          in: query
-          description: Select specific properties
-          example: "Name,Price,Category"
-        - name: $expand
-          in: query
-          description: Expand related entities
-          example: "Category,Orders"
-        - name: $top
-          in: query
-          schema:
-            type: integer
-            maximum: 100
-    post:
-      summary: Create a new Product
-  
-  /Products({key}):
-    get:
-      summary: Get Product by key
-    put:
-      summary: Update Product (full)
-    patch:
-      summary: Update Product (partial with Delta)
-    delete:
-      summary: Delete Product
-  
-  /Products({key})/Category/$ref:
-    get:
-      summary: Get Category reference
-    put:
-      summary: Update Category reference
-    delete:
-      summary: Remove Category reference
-```
-
-## 🛠️ Advanced Configuration
-
-### Multi-Route OData APIs
+Install `Scalar.AspNetCore` instead of `Swashbuckle.AspNetCore.SwaggerUI`, add `using Scalar.AspNetCore;`, and replace `app.UseSwaggerUI()` with:
 
 ```csharp
-services.AddEnhancedSwaggerGenODataWithQueryOptions(
-    odataSetupAction: opt =>
-    {
-        opt.SwaggerDoc("v1", "odata", new OpenApiInfo { Title = "Public API", Version = "v1" });
-        opt.SwaggerDoc("internal", "internal", new OpenApiInfo { Title = "Internal API", Version = "v1" });
-    },
-    queryOptionsSettings: new ODataQueryOptionsSettings
-    {
-        MaxTop = 1000,
-        EnableSearch = true,
-        FilterExample = "CreatedDate gt 2023-01-01"
-    }
-);
+app.UseSwagger();
+app.MapScalarApiReference(o => o.OpenApiRoutePattern = "/swagger/{documentName}/swagger.json");
 ```
 
-### Combine with Standard Swashbuckle
+Open `/scalar/v1` to view the generated reference.
 
-```csharp
-services.AddEnhancedSwaggerGenOData(opt =>
-{
-    opt.SwaggerDoc("odata", "odata", new OpenApiInfo { Title = "OData API", Version = "v1" });
-});
+## Compatibility matrix
 
-services.AddSwaggerGen(options =>
-{
-    options.SwaggerDoc("rest", new OpenApiInfo { Title = "REST API", Version = "v1" });
-    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme { ... });
-});
-```
+| Target framework | `Swashbuckle.AspNetCore.SwaggerGen` | `Microsoft.AspNetCore.OData` | `Microsoft.OpenApi.OData` | `Microsoft.OpenApi` |
+| --- | --- | --- | --- | --- |
+| `net10.0` | `11.0.1` | `9.7.1` | `3.2.1` | `3.11.1` |
+| `net9.0` | `10.3.0` | `9.7.1` | `3.2.1` | `3.11.1` |
+| `net8.0` | `10.3.0` | `9.7.1` | `3.2.1` | `3.11.1` |
 
-## 🎯 Use Cases
+Match `Swashbuckle.AspNetCore.SwaggerUI` to the `Swashbuckle.AspNetCore.SwaggerGen` major version for your target framework (`11.x` on `net10.0`, `10.x` on `net8.0` and `net9.0`), or use `Scalar.AspNetCore`. `Microsoft.OData.Core`, `Microsoft.OData.Edm`, and `Swashbuckle.AspNetCore.Swagger` resolve transitively.
 
-- **API Documentation**: Interactive Swagger UI with full OData query support
-- **Code Generation**: Client SDK generation from accurate OpenAPI specs
-- **Testing**: Discover all endpoints including navigation properties
-- **Standards Compliance**: OData-OpenAPI mapping specification compliance
+## What it generates
 
-## 📚 Documentation
+- **Endpoint-accurate OData paths.** Reads ASP.NET Core `EndpointDataSource` templates so documented paths and HTTP methods match mapped controllers.
+- **Zero-config route discovery.** Automatically creates `"v1"` for a single OData route, or one document per route prefix when multiple routes exist.
+- **Per-endpoint `[EnableQuery]` reflection and EDM examples.** Intersects global query settings with each action's `[EnableQuery]` limits and derives `$filter`, `$select`, `$expand`, and `$orderby` hints from the entity type.
+- **Controller metadata bridge.** Maps `SecuritySchemes`, `[Authorize]`, `[AllowAnonymous]`, XML doc comments (`<summary>` and `<remarks>`), `[Obsolete]`, `[Tags]`, and `[ProducesResponseType]` onto OData operations.
+- **Hybrid REST support and shared parameters.** Opt in to `MergeNonODataEndpoints` to combine OData and standard REST endpoints in one document, and `UseComponentQueryParameters` to deduplicate shared query parameters under `components.parameters`.
+- **Thread-safe document caching and mismatch diagnostics.** Caches generated documents until `EndpointDataSource` change tokens fire, and logs structured warnings through `ILogger` when a configured route matches zero endpoints.
 
-- [DOCUMENTATION.md](./DOCUMENTATION.md) - Canonical reference and configuration guide
-- [ENHANCED_FEATURES.md](./ENHANCED_FEATURES.md) - Feature-focused deep dive
-- [RELEASE_NOTES.md](./RELEASE_NOTES.md) - Release and breaking-change history
-- [DEVGUIDE.md](./DEVGUIDE.md) - Maintainer release/build workflow
-- [MAINTAINERS.md](./MAINTAINERS.md) - Maintainer list
-- [Examples/SimpleOdataApi](./Examples/SimpleOdataApi) - Lightweight sample implementation
-- [Examples/ValidationHarness](./Examples/ValidationHarness) - Validation-focused sample with richer OData surface area
-- [OData to OpenAPI Mapping](https://www.oasis-open.org/committees/document.php?document_id=61852&wg_abbrev=odata) - Official OData OpenAPI specification
+## Swagger UI preview
 
-## 🏗️ Building from Source
+![Swagger UI preview](https://raw.githubusercontent.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/main/Images/swagger-ui-demo.webp)
 
-```bash
-git clone https://github.com/Tiberriver256/Swashbuckle.AspNetCore.Community.OData.git
-cd Swashbuckle.AspNetCore.Community.OData
-dotnet restore
-dotnet build
-dotnet test
-```
+## Documentation
 
-## 🤝 Contributing
+- [Configuration reference](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/blob/main/docs/configuration.md) lists all DI extensions, options properties, controller metadata mappings, and `ILogger` diagnostics.
+- [How-to guides](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/blob/main/docs/how-to.md) cover JWT auth, XML comments, hybrid OData and REST merging, multi-route versioning, troubleshooting, and migration.
+- [Architecture and design decisions](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/blob/main/docs/architecture.md) explain the design rationale and trade-offs.
+- [Release notes](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/blob/main/RELEASE_NOTES.md) track version history and breaking changes.
+- [Maintainer guide](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/blob/main/DEVGUIDE.md) documents local validation, coverage checks, and release publishing.
 
-Contributions are welcome. Please read our [Contributing Guidelines](.github/CONTRIBUTING.md).
+## Examples
 
-For behavior-affecting changes, contributions are expected to include:
+- [SimpleOdataApi](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/tree/main/Examples/SimpleOdataApi) shows a minimal ASP.NET Core OData API with Swagger UI.
+- [ValidationHarness](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/tree/main/Examples/ValidationHarness) exercises CRUD operations, functions, actions, singletons, complex types, and multi-version OData routes.
 
-- unit/integration test updates
-- relevant documentation updates (`README.md` and/or `DOCUMENTATION.md`)
-- release note entries in `RELEASE_NOTES.md` when appropriate
+## Contributing and license
 
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE.md](LICENSE.md) file for details.
-
-## 🙏 Acknowledgments
-
-- Built on [Microsoft.OpenApi.OData](https://github.com/microsoft/OpenAPI.NET.OData) for EDM-to-OpenAPI conversion
-- Integrated with [Swashbuckle.AspNetCore](https://github.com/domaindrivendev/Swashbuckle.AspNetCore) for Swagger UI
-- Inspired by [ASP.NET Core OData](https://github.com/OData/AspNetCoreOData) routing samples
+Read the [contributing guidelines](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/blob/main/.github/CONTRIBUTING.md) before opening a pull request. This project uses the [MIT License](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/blob/main/LICENSE.md).

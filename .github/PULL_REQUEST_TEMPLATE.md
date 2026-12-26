@@ -2,21 +2,20 @@
 
 <!-- Briefly describe what changed and why. -->
 
-## Related issue(s)
+## Related issues
 
-<!-- Link issue(s): Fixes #123 -->
+<!-- Link issues: Fixes #123 -->
 
 ## How to test
 
-<!-- Commands and/or manual steps used to validate this change. -->
+<!-- Commands or manual steps used to verify this change. -->
 
 ## Documentation impact
 
-<!-- List docs updated, or explain why no docs are needed. -->
+<!-- List updated docs, or explain why no doc changes are needed. -->
 
 ## Checklist
 
-- [ ] I ran build/tests locally
-- [ ] I added or updated tests for behavior changes
-- [ ] I updated relevant documentation (`README.md` / `DOCUMENTATION.md` / `ENHANCED_FEATURES.md`)
-- [ ] I added/updated `RELEASE_NOTES.md` when applicable
+- [ ] Ran build and tests locally
+- [ ] Added or updated tests for behavior changes
+- [ ] Updated relevant documentation (`README.md`, `docs/`, `RELEASE_NOTES.md`)

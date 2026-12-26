@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.OData.Query;
 using Microsoft.AspNetCore.OData.Routing.Controllers;
 
 namespace SimpleOdataApi.Controllers
@@ -23,7 +24,11 @@ namespace SimpleOdataApi.Controllers
             "Scorching",
         ];
 
+        /// <summary>
+        /// Returns weather forecasts with OData query support.
+        /// </summary>
         [HttpGet("WeatherForecasts")]
+        [EnableQuery(MaxTop = 50)]
         public IEnumerable<WeatherForecast> GetForecasts()
         {
             var rng = new Random();
@@ -41,7 +46,11 @@ namespace SimpleOdataApi.Controllers
             ];
         }
 
+        /// <summary>
+        /// Returns one weather forecast by key.
+        /// </summary>
         [HttpGet("WeatherForecasts({id})")]
+        [EnableQuery]
         public WeatherForecast? GetForecastById(int id)
         {
             var rng = new Random();

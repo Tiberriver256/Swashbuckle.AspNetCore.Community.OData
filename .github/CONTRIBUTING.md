@@ -2,11 +2,11 @@
 
 Thank you for contributing to `Swashbuckle.AspNetCore.Community.OData`.
 
-## Before opening a PR
+## Before opening a pull request
 
 1. Check [open issues](https://github.com/tiberriver256/Swashbuckle.AspNetCore.Community.OData/issues).
-2. For non-trivial changes, open/discuss an issue first.
-3. Make sure your proposal fits the package scope: OData + Swashbuckle OpenAPI generation.
+2. For non-trivial changes, open an issue to discuss the design first.
+3. Confirm your proposal fits the package scope: OData and Swashbuckle OpenAPI generation.
 
 ## Development workflow
 
@@ -20,31 +20,30 @@ dotnet pack Source/Swashbuckle.AspNetCore.Community.OData/Swashbuckle.AspNetCore
 
 ### Code quality expectations
 
-- Fix style/analyzer warnings in touched code.
+- Fix style and analyzer warnings in touched code (`TreatWarningsAsErrors=true` is enabled solution-wide).
 - Add or update tests for behavior changes.
-- Keep API behavior and docs aligned.
+- Keep API behavior and documentation aligned.
 
 ## Documentation requirements
 
-For behavior-impacting changes, update the relevant documentation:
+For behavior-changing pull requests, update the matching files:
 
-- `README.md` for top-level usage
-- `DOCUMENTATION.md` for detailed behavior/reference
-- `ENHANCED_FEATURES.md` for feature-centric examples (when needed)
+- `README.md` for installation, quick start, and version compatibility
+- `docs/configuration.md` for options and extension method reference
+- `docs/how-to.md` for usage recipes
+- `docs/architecture.md` for pipeline or design changes
 - `RELEASE_NOTES.md` for notable changes and breaking changes
-
-PRs that change behavior without doc updates may be asked to add docs before merge.
 
 ## Pull request checklist
 
-- [ ] Linked related issue(s)
-- [ ] Added/updated tests
+- [ ] Linked related issues
+- [ ] Added or updated tests
 - [ ] Updated docs where applicable
-- [ ] Added/updated release notes where applicable
-- [ ] Verified local build/test pass
+- [ ] Updated `RELEASE_NOTES.md` where applicable
+- [ ] Verified local build and tests pass
 
 ## Branch and merge notes
 
-- Keep PRs focused and reasonably scoped.
+- Keep pull requests focused on one logical change.
 - Include migration notes when introducing breaking changes.
 - Do not merge with failing required checks.
