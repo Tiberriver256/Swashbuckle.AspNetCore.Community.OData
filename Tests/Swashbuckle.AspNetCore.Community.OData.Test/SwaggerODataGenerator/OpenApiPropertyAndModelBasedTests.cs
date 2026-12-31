@@ -334,7 +334,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.SwaggerODataGenerator
             });
 
             var container = new EdmEntityContainer(ns, "Container");
-            var sets = new List<EdmEntitySet>();
+            var sets = new List<EdmEntitySet>(entityTypes.Count);
             for (var i = 0; i < entityTypes.Count; i++)
             {
                 sets.Add(container.AddEntitySet($"Set{i}", entityTypes[i]));

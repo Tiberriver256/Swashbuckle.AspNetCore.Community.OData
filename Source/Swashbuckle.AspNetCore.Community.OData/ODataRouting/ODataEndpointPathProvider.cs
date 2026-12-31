@@ -137,11 +137,9 @@ namespace Swashbuckle.AspNetCore.Community.OData.ODataRouting
                     continue;
                 }
 
-                var httpMethods = GetNormalizedHttpMethods(endpoint);
-
                 if (templateToPathDict.TryGetValue(routeTemplate, out var existingPath))
                 {
-                    AddHttpMethods(existingPath, httpMethods);
+                    AddHttpMethods(existingPath, endpoint);
                     continue;
                 }
 
@@ -152,7 +150,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.ODataRouting
                 }
 
                 path.PathTemplate = routeTemplate;
-                AddHttpMethods(path, httpMethods);
+                AddHttpMethods(path, endpoint);
 
                 collectedPaths.Add(path);
                 templateToPathDict[routeTemplate] = path;
@@ -172,10 +170,10 @@ namespace Swashbuckle.AspNetCore.Community.OData.ODataRouting
             return RemovePrefixSegment(rawText, prefix);
         }
 
-        private static List<string> GetNormalizedHttpMethods(Endpoint endpoint)
+        private static void AddHttpMethods(ODataPath path, Endpoint endpoint)
         {
             var httpMethodMetadata = endpoint.Metadata.GetMetadata<HttpMethodMetadata>();
-            var result = new List<string>();
+            var addedAny = false;
 
             if (httpMethodMetadata != null)
             {
@@ -183,28 +181,15 @@ namespace Swashbuckle.AspNetCore.Community.OData.ODataRouting
                 {
                     if (!string.IsNullOrWhiteSpace(method))
                     {
-                        var normalized = method.Trim().ToUpperInvariant();
-                        if (!result.Contains(normalized))
-                        {
-                            result.Add(normalized);
-                        }
+                        path.HttpMethods.Add(method.Trim().ToUpperInvariant());
+                        addedAny = true;
                     }
                 }
             }
 
-            if (result.Count == 0)
+            if (!addedAny)
             {
-                result.Add("GET");
-            }
-
-            return result;
-        }
-
-        private static void AddHttpMethods(ODataPath path, List<string> httpMethods)
-        {
-            foreach (var method in httpMethods)
-            {
-                path.HttpMethods.Add(method);
+                path.HttpMethods.Add("GET");
             }
         }
 

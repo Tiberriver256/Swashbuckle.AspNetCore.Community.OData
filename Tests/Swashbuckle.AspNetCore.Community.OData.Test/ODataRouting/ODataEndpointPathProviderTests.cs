@@ -445,7 +445,11 @@ namespace Swashbuckle.AspNetCore.Community.OData.Tests.ODataRouting
 
         private static RouteEndpoint CreateODataEndpointWithMethod(string prefix, string rawText, string httpMethod, IEdmModel model)
         {
-            var entitySetName = rawText.Trim('/').Split('/').Last().Split('(')[0];
+            var trimmed = rawText.AsSpan().Trim('/');
+            var lastSlash = trimmed.LastIndexOf('/');
+            var lastSegment = lastSlash >= 0 ? trimmed[(lastSlash + 1)..] : trimmed;
+            var parenIndex = lastSegment.IndexOf('(');
+            var entitySetName = (parenIndex >= 0 ? lastSegment[..parenIndex] : lastSegment).ToString();
             var entitySet = model.EntityContainer.EntitySets()
                 .FirstOrDefault(es => string.Equals(es.Name, entitySetName, StringComparison.OrdinalIgnoreCase))
                 ?? throw new InvalidOperationException($"Entity set '{entitySetName}' not found.");

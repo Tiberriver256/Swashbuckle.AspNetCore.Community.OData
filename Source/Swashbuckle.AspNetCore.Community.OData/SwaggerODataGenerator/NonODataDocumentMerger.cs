@@ -223,38 +223,36 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
             }
 
             target.Security ??= [];
+            var existingSignatures = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var existing in target.Security)
+            {
+                existingSignatures.Add(BuildSecurityRequirementSignature(existing));
+            }
+
             foreach (var requirement in sourceSecurity)
             {
-                if (!ContainsSecurityRequirement(target.Security, requirement))
+                if (existingSignatures.Add(BuildSecurityRequirementSignature(requirement)))
                 {
                     target.Security.Add(requirement);
                 }
             }
         }
 
-        private static bool ContainsSecurityRequirement(
-            IList<OpenApiSecurityRequirement> existing,
-            OpenApiSecurityRequirement candidate)
+        private static string BuildSecurityRequirementSignature(OpenApiSecurityRequirement requirement)
         {
-            var candidateKeys = candidate.Keys
-                .Select(k => k.Reference?.Id)
-                .OrderBy(id => id, StringComparer.Ordinal)
-                .ToList();
-
-            foreach (var item in existing)
+            if (requirement.Count == 0)
             {
-                var itemKeys = item.Keys
-                    .Select(k => k.Reference?.Id)
-                    .OrderBy(id => id, StringComparer.Ordinal)
-                    .ToList();
-
-                if (candidateKeys.SequenceEqual(itemKeys, StringComparer.Ordinal))
-                {
-                    return true;
-                }
+                return string.Empty;
             }
 
-            return false;
+            var keys = new List<string>(requirement.Count);
+            foreach (var key in requirement.Keys)
+            {
+                keys.Add(key.Reference?.Id ?? string.Empty);
+            }
+
+            keys.Sort(StringComparer.Ordinal);
+            return string.Join('\0', keys);
         }
 
         private static void MergeTags(OpenApiDocument target, ISet<OpenApiTag>? sourceTags)
@@ -356,16 +354,23 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
         {
             public NonODataApiDescriptionGroupCollectionProvider(IApiDescriptionGroupCollectionProvider inner)
             {
-                var filteredGroups = new List<ApiDescriptionGroup>();
+                var groups = inner.ApiDescriptionGroups.Items;
+                var filteredGroups = new List<ApiDescriptionGroup>(groups.Count);
                 var hasAny = false;
 
-                foreach (var group in inner.ApiDescriptionGroups.Items)
+                foreach (var group in groups)
                 {
-                    var nonODataItems = group.Items
-                        .Where(item => !IsODataEndpoint(item))
-                        .ToList();
+                    List<ApiDescription>? nonODataItems = null;
+                    foreach (var item in group.Items)
+                    {
+                        if (!IsODataEndpoint(item))
+                        {
+                            nonODataItems ??= new List<ApiDescription>(group.Items.Count);
+                            nonODataItems.Add(item);
+                        }
+                    }
 
-                    if (nonODataItems.Count > 0)
+                    if (nonODataItems != null)
                     {
                         hasAny = true;
                         filteredGroups.Add(new ApiDescriptionGroup(group.GroupName, nonODataItems));
@@ -380,8 +385,24 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
 
             public ApiDescriptionGroupCollection ApiDescriptionGroups { get; }
 
-            private static bool IsODataEndpoint(ApiDescription description) =>
-                description.ActionDescriptor?.EndpointMetadata?.Any(m => m is IODataRoutingMetadata) == true;
+            private static bool IsODataEndpoint(ApiDescription description)
+            {
+                var metadata = description.ActionDescriptor?.EndpointMetadata;
+                if (metadata == null)
+                {
+                    return false;
+                }
+
+                for (var i = 0; i < metadata.Count; i++)
+                {
+                    if (metadata[i] is IODataRoutingMetadata)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
         }
     }
 }

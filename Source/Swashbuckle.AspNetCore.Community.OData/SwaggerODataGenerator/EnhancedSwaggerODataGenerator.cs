@@ -1100,7 +1100,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
 
             foreach (var paramName in templateNames)
             {
-                if (existingNames.Contains(paramName))
+                if (!existingNames.Add(paramName))
                 {
                     continue;
                 }
@@ -1126,8 +1126,6 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                     Required = true,
                     Schema = schema
                 });
-
-                existingNames.Add(paramName);
             }
         }
 
@@ -1151,7 +1149,7 @@ namespace Swashbuckle.AspNetCore.Community.OData.SwaggerODataGenerator
                 }
 
                 var paramName = pathTemplate[(open + 1)..close].Trim();
-                if (paramName.Length > 0 && !names.Contains(paramName))
+                if (paramName.Length > 0)
                 {
                     names.Add(paramName);
                 }

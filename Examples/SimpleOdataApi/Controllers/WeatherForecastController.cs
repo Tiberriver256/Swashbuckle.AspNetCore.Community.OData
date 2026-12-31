@@ -31,7 +31,7 @@ namespace SimpleOdataApi.Controllers
         [EnableQuery(MaxTop = 50)]
         public IEnumerable<WeatherForecast> GetForecasts()
         {
-            var rng = new Random();
+            var rng = Random.Shared;
             return
             [
                 .. Enumerable
@@ -53,7 +53,7 @@ namespace SimpleOdataApi.Controllers
         [EnableQuery]
         public WeatherForecast? GetForecastById(int id)
         {
-            var rng = new Random();
+            var rng = Random.Shared;
             return Enumerable
                 .Range(1, 5)
                 .Select(index => new WeatherForecast
